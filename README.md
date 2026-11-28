@@ -2,7 +2,7 @@
 
 [![GitHub release](https://img.shields.io/github/v/release/YuSugihara/MutMap.svg)](https://github.com/YuSugihara/MutMap/releases)
 [![DOI](https://img.shields.io/badge/DOI-10.7717%2Fpeerj.13170-blue.svg)](https://doi.org/10.7717/peerj.13170)
-[![Viewer](https://img.shields.io/badge/Viewer-mutmap--viewer-orange.svg)](https://yusugihara.github.io/mutmap-viewer/)
+[![Viewer](https://img.shields.io/badge/Viewer-SNPindexViewer-orange.svg)](https://yusugihara.github.io/SNPindexViewer/)
 
 <img src="https://github.com/YuSugihara/MutMap/blob/master/images/1_logo.png" width="200" alt="MutMap logo">
 
@@ -48,7 +48,7 @@ mutmap -r reference.fasta \
        -n 20 -g genes.gff3 -t 8 -o results_mutmap
 ```
 
-Explore `results_mutmap` offline in your browser with **[mutmap-viewer](https://yusugihara.github.io/mutmap-viewer/)**.
+Explore `results_mutmap` offline in your browser with **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)** (or run the local `snpindex-viewer` CLI).
 
 ---
 
@@ -250,6 +250,7 @@ Inside `OUT_DIR` (identical result structure for both `mutmap` and `mutplot`):
 
 ---
 
-## Interactive Viewer (GitHub Pages)
-Inspect `OUT_DIR` (or `tables/snp_index.tsv` + `tables/sliding_window.tsv` + optional `vcf/mutmap.annotated.vcf.gz`) directly in your browser with zero server uploads — filter `HIGH`/`MODERATE` candidate causal mutations, zoom into linkage intervals, and export PNG/SVG figures or a self-contained offline HTML report:
-- **[mutmap-viewer](https://yusugihara.github.io/mutmap-viewer/)**
+## Interactive Viewer (GitHub Pages & Local CLI)
+Inspect `OUT_DIR` (or `tables/snp_index.tsv` + `tables/sliding_window.tsv` + `candidates/` + `qc/` + optional GFF3/GTF or annotated VCF) directly in your browser with zero server uploads — filter `HIGH`/`MODERATE` candidate causal mutations, zoom into linkage intervals with aligned gene/exon tracks, inspect QC diagnostics, and export PNG/SVG figures or a self-contained offline HTML report:
+- Web app: **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**
+- Source & local CLI (`snpindex-viewer OUT_DIR`): **[YuSugihara/SNPindexViewer](https://github.com/YuSugihara/SNPindexViewer)**

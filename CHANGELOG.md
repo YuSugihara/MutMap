@@ -23,7 +23,7 @@ All notable changes to **MutMap** are documented in this file.
 - **Automated reporting & summaries**: Writes `tables/filter_summary.tsv`, `candidates/candidate_regions.tsv`, `candidates/candidate_variants.tsv` (with alleles, `CULTIVAR_GT`, and gene/impact annotations), and top-level `summary.json`.
 - **Workflow & plotting controls**: Added `--resume` state validation, `--seed`, `--minibwa-low-mem`, `--chroms`, `--max-contigs`, `--min-contig-len`, and automatic `--dpi` clamping for large figures.
 - **Public Python library API**: Exported `PipelineConfig`, `PlotConfig`, `run_full_pipeline`, `run_plot_pipeline`, `VariantAnnotator`, `VariantFilter`, `collect_fastq_metrics`, `collect_bam_metrics`, and `diagnose_parameters`.
-- **Interactive web viewer**: Added client-side browser exploration via [mutmap-viewer](https://yusugihara.github.io/mutmap-viewer/).
+- **Interactive viewer (`SNPindexViewer`)**: Added client-side browser and local CLI exploration via [SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/) ([repository](https://github.com/YuSugihara/SNPindexViewer)).
 
 ### Fixed & Improved
 - Carried forward the **v2.4.1** fix for `1/1` cultivar sites (`bulk_alt_AD != 0` instead of `bulk_ref_AD != 0`), preserving `SNP-index = 1.0` reversion mutations and dropping `SNP-index = 0.0` sites prior to `--min-SNPindex`.
