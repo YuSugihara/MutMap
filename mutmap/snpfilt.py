@@ -29,9 +29,9 @@ class SnpFilt(object):
                     else:
                         record['bulk_ref_AD'] = int(ADs[1])
                         record['bulk_alt_AD'] = int(ADs[0])
-                        # if depth of REF is zero in bulk,
+                        # if depth of REF (mutant allele here) is zero in bulk,
                         # it will be discarded because SNP-index will be zero.
-                        if record['bulk_ref_AD'] != 0:
+                        if record['bulk_alt_AD'] != 0:
                             record['type'] = 'keep'
                             record['cultivar_GT'] = '1/1'
                         else:
