@@ -24,7 +24,7 @@ mutplot = "mutmap.cli:main_mutplot"
 
 [project.urls]
 Homepage = "https://github.com/YuSugihara/MutMap"
-Viewer = "https://yusugihara.github.io/mutmap-viewer/"
+Viewer = "https://yusugihara.github.io/SNPindexViewer/"
 
 [tool.setuptools.packages.find]
 include = ["mutmap*"]
