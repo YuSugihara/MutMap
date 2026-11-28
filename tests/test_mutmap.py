@@ -1,0 +1,531 @@
+import gzip
+import json
+import os
+import subprocess as sbp
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+import pandas as pd
+
+import mutmap
+from mutmap.align import build_align_pipeline, prepare_bam
+from mutmap.annotate import VariantAnnotator
+from mutmap.autoparams import (
+    CLASSIC_DEFAULTS,
+    resolve_depth_bounds,
+    resolve_fastp_params,
+    resolve_min_contig_len,
+    resolve_window_and_step,
+)
+from mutmap.calling import build_chunks, read_contigs
+from mutmap.cli import build_mutmap_parser, build_mutplot_parser, validate_mutmap_args, validate_mutplot_args
+from mutmap.exec import run_pipeline
+from mutmap.index import VariantFilter, compute_snp_index, natural_chrom_key, simulate_f2_depth, simulate_mutmap_plus_pair
+from mutmap.pipeline import PlotConfig, _check_and_save_resume_state, _ref_index_ready, run_plot_pipeline
+from mutmap.plotting import _effective_dpi, filter_and_select_contigs, read_contig_lengths, render_plots
+from mutmap.preprocess import DEFAULT_FASTP_PARAMS, build_fastp_cmd, build_index_cmd, trim_fastqs
+from mutmap.qc import collect_fastq_metrics, diagnose_parameters, parse_markdup_stats
+from mutmap.window import compute_sliding_windows, write_candidate_variants
+
+
+class TestMutMapV3(unittest.TestCase):
+
+    def test_library_api_exports(self):
+        self.assertEqual(mutmap.__version__, '3.0.0')
+        self.assertIsNotNone(mutmap.run_full_pipeline)
+        self.assertIsNotNone(mutmap.run_plot_pipeline)
+        self.assertIsNotNone(mutmap.PipelineConfig)
+        self.assertIsNotNone(mutmap.PlotConfig)
+
+    def test_aligner_commands_minibwa_bwa_bwamem2(self):
+        self.assertEqual(build_index_cmd('minibwa', 'ref.fa', 4), ['minibwa', 'index', '-t', '4', 'ref.fa'])
+        self.assertEqual(build_index_cmd('bwa', 'ref.fa', 4), ['bwa', 'index', 'ref.fa'])
+        self.assertEqual(build_index_cmd('bwa-mem2', 'ref.fa', 4), ['bwa-mem2', 'index', 'ref.fa'])
+
+        self.assertEqual(
+            build_align_pipeline('minibwa', 'ref.fa', 'r1.fq', 'r2.fq', 4, '1G', 'tmp', 'out.bam')[0][:3],
+            ['minibwa', 'map', '-t'],
+        )
+        self.assertEqual(
+            build_align_pipeline('bwa', 'ref.fa', 'r1.fq', 'r2.fq', 4, '1G', 'tmp', 'out.bam')[0][:2],
+            ['bwa', 'mem'],
+        )
+        self.assertEqual(
+            build_align_pipeline('bwa-mem2', 'ref.fa', 'r1.fq', 'r2.fq', 4, '1G', 'tmp', 'out.bam')[0][:2],
+            ['bwa-mem2', 'mem'],
+        )
+
+    def test_cultivar_1_1_snpindex_one_kept_and_zero_discarded(self):
+        vf = VariantFilter(8, 250, 0.3, 7)
+        rec_causal = vf.apply('1/1', '0,20', '20,0', None)
+        self.assertEqual(rec_causal['type'], 'keep')
+        self.assertAlmostEqual(rec_causal['SNPindex'], 1.0)
+
+        rec_zero = vf.apply('1/1', '0,20', '0,20', None)
+        self.assertEqual(rec_zero['type'], 'discard')
+        self.assertEqual(rec_zero['reason'], 'monomorphic')
+
+        rec_tri = vf.apply('1/1', '0,20,0', '0,0,20', None)
+        self.assertEqual(rec_tri['reason'], 'non_biallelic')
+
+    def test_strand_bias_zero_disables_filter(self):
+        vf_zero = VariantFilter(8, 250, 0.3, 0)
+        self.assertEqual(vf_zero.apply('0/0', '20,0', '0,20', ('0,0', '20,0'))['type'], 'keep')
+
+        vf_seven = VariantFilter(8, 250, 0.3, 7)
+        rec = vf_seven.apply('0/0', '20,0', '0,20', ('0,0', '20,0'))
+        self.assertEqual(rec['type'], 'discard')
+        self.assertEqual(rec['reason'], 'strand_bias')
+
+    def test_ann_filter_summary_seed_and_candidates_via_run_plot_pipeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seq = ['N'] * 2000
+            for idx, b in enumerate('ATGGGTCCCTAA'):
+                seq[100 + idx] = b
+            ref_fa = os.path.join(tmp, 'ref.fa')
+            with open(ref_fa, 'w') as fh:
+                fh.write('>chr1\n' + ''.join(seq) + '\n')
+            gff_path = os.path.join(tmp, 'genes.gff3')
+            with open(gff_path, 'w') as fh:
+                fh.write('##gff-version 3\n')
+                fh.write('chr1\tsim\tgene\t90\t130\t.\t+\t.\tID=GeneM;Name=GeneM\n')
+                fh.write('chr1\tsim\tmRNA\t90\t130\t.\t+\t.\tID=GeneM.1;Parent=GeneM\n')
+                fh.write('chr1\tsim\texon\t90\t130\t.\t+\t.\tParent=GeneM.1\n')
+                fh.write('chr1\tsim\tCDS\t101\t112\t.\t+\t0\tParent=GeneM.1\n')
+
+            vcf_path = os.path.join(tmp, 'in.vcf')
+            with open(vcf_path, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n')
+                fh.write('##contig=<ID=chr1,length=2000>\n')
+                fh.write('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tcultivar\tbulk\n')
+                fh.write('chr1\t101\t.\tA\tG\t50\t.\tDP=40\tGT:AD:ADF:ADR\t1/1:0,20:0,10:0,10\t0/0:20,0:10,0:10,0\n')
+                fh.write('chr1\t104\t.\tG\tC\t50\t.\tDP=40\tGT:AD\t0/0:20,0\t1/1:0,20\n')
+                fh.write('chr1\t150\t.\tC\tT\t50\t.\tDP=40\tGT:AD\t0/0:20,0\t0/0:20,0\n')
+
+            out1 = os.path.join(tmp, 'out1')
+            out2 = os.path.join(tmp, 'out2')
+            run_plot_pipeline(PlotConfig(vcf=vcf_path, out=out1, ref=ref_fa, gff=gff_path, n_rep=500, window=50, step=10, seed=42))
+            run_plot_pipeline(PlotConfig(vcf=vcf_path, out=out2, ref=ref_fa, gff=gff_path, n_rep=500, window=50, step=10, seed=42))
+
+            with open(os.path.join(out1, 'tables', 'snp_index.tsv')) as f1, open(os.path.join(out2, 'tables', 'snp_index.tsv')) as f2:
+                self.assertEqual(f1.read(), f2.read())
+
+            for rel in (
+                os.path.join('tables', 'snp_index.tsv'),
+                os.path.join('tables', 'sliding_window.tsv'),
+                os.path.join('tables', 'filter_summary.tsv'),
+                os.path.join('candidates', 'candidate_regions.tsv'),
+                os.path.join('candidates', 'candidate_variants.tsv'),
+                os.path.join('qc', 'qc_metrics.json'),
+                os.path.join('qc', 'qc_summary.tsv'),
+                os.path.join('vcf', 'mutmap.annotated.vcf.gz'),
+                os.path.join('plots', 'snp_index_manhattan.png'),
+                'summary.json',
+            ):
+                self.assertTrue(os.path.isfile(os.path.join(out1, rel)), rel)
+
+            cv_df = pd.read_csv(os.path.join(out1, 'candidates', 'candidate_variants.tsv'), sep='\t')
+            self.assertEqual(cv_df.iloc[0]['IMPACT'], 'HIGH')
+            self.assertEqual(cv_df.iloc[0]['GENE'], 'GeneM')
+
+            with open(os.path.join(out1, 'summary.json')) as jf:
+                self.assertEqual(json.load(jf)['version'], '3.0.0')
+
+    def test_mutmap_plus_mode_two_bulks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vcf_path = os.path.join(tmp, 'plus.vcf')
+            with open(vcf_path, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n')
+                fh.write('##contig=<ID=chr1,length=200000>\n')
+                fh.write('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\twt_bulk\tmut_bulk\n')
+                fh.write('chr1\t50000\t.\tA\tG\t50\t.\t.\tGT:AD\t0/0:20,0\t1/1:0,20\n')
+                fh.write('chr1\t100000\t.\tC\tT\t50\t.\t.\tGT:AD\t0/1:10,10\t1/1:1,19\n')
+
+            out_dir = os.path.join(tmp, 'plus_out')
+            summary = run_plot_pipeline(PlotConfig(
+                vcf=vcf_path, out=out_dir, n_bulk=20, n_wt_bulk=20,
+                n_rep=400, window=100, step=20, mutmap_plus=True, seed=7,
+            ))
+            self.assertEqual(summary['tool'], 'mutmap+')
+            self.assertTrue(os.path.isfile(os.path.join(out_dir, 'plots', 'delta_snp_index.png')))
+            self.assertTrue(os.path.isfile(os.path.join(out_dir, 'plots', 'delta_snp_index_manhattan.png')))
+            df = pd.read_csv(os.path.join(out_dir, 'tables', 'snp_index.tsv'), sep='\t', header=None)
+            self.assertAlmostEqual(float(df.iloc[0, 6]), 1.0)
+
+    def test_vectorized_f2_and_plus_simulation(self):
+        rng = np.random.default_rng(123)
+        p99_vec, p95_vec = simulate_f2_depth(rng, 30, 20, 4000, 0.3)
+
+        ref_rng = np.random.default_rng(456)
+        reps = []
+        while len(reps) < 4000:
+            f2 = ref_rng.choice([0, 1], 40, p=[0.5, 0.5])
+            s = ref_rng.choice(f2, 30, replace=True).sum() / 30
+            if s >= 0.3:
+                reps.append(s)
+        reps.sort()
+        self.assertAlmostEqual(p99_vec, reps[int(0.99 * 4000) - 1], delta=0.05)
+        self.assertAlmostEqual(p95_vec, reps[int(0.95 * 4000) - 1], delta=0.05)
+
+        p99_p, p95_p = simulate_mutmap_plus_pair(np.random.default_rng(99), 25, 25, 20, 20, 1000, 0.3)
+        self.assertGreaterEqual(p99_p, p95_p)
+
+    def test_smooth_vectorized_and_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = [
+                ('chr1', 50000, 'snp', 20, 0.8, 0.7, 0.9),
+                ('chr1', 100000, 'snp', 20, 0.8, 0.7, 0.7),
+                ('chr1', 210000, 'snp', 20, 0.8, 0.7, 0.5),
+                ('chrS', 100000, 'snp', 20, 0.8, 0.7, 0.6),
+            ]
+            pd.DataFrame(rows).to_csv(os.path.join(tmp, 'snp_index.tsv'), sep='\t', header=False, index=False)
+            compute_sliding_windows(tmp, window_kb=100, step_kb=20, include_indel=False, has_annotation=False)
+            win_df = pd.read_csv(os.path.join(tmp, 'sliding_window.tsv'), sep='\t', header=None)
+            chr_s = win_df[win_df[0] == 'chrS']
+            self.assertEqual(len(chr_s), 1)
+            self.assertAlmostEqual(float(chr_s.iloc[0, 4]), 0.6, places=4)
+            chr_1 = win_df[win_df[0] == 'chr1']
+            self.assertEqual(int(chr_1.iloc[-1, 1]), 170000)
+
+    def test_contig_selection_and_dpi_clamp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vcf_path = os.path.join(tmp, 'many.vcf')
+            with open(vcf_path, 'w') as vcf_fh:
+                vcf_fh.write('##fileformat=VCFv4.2\n')
+                for idx in range(55):
+                    vcf_fh.write('##contig=<ID=c{:02d},length={},assembly=v1>\n'.format(idx, (idx + 1) * 10000))
+                vcf_fh.write('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tcultivar\tbulk\n')
+
+            snp_rows = [('c{:02d}'.format(i), 1000, 'snp', 20, 0.8, 0.7, 0.6) for i in range(55)]
+            win_rows = [('c{:02d}'.format(i), 5000, 0.8, 0.7, 0.6) for i in range(55)]
+            snp_df = pd.DataFrame(snp_rows, columns=[
+                'CHROM', 'POSI', 'variant', 'depth', 'p99', 'p95', 'SNPindex'
+            ])
+            win_df = pd.DataFrame(win_rows, columns=[
+                'CHROM', 'POSI', 'mean_p99', 'mean_p95', 'mean_SNPindex'
+            ])
+
+            self.assertEqual(read_contig_lengths(vcf_path)['c54'], 550000)
+            selected, _, _ = filter_and_select_contigs(
+                snp_df.assign(POSI=snp_df['POSI'] / 1e6), win_df.assign(POSI=win_df['POSI'] / 1e6),
+                vcf_path, chroms='c10,c05', min_contig_len=0, max_contigs=10,
+            )
+            self.assertEqual(selected, ['c10', 'c05'])
+
+            render_plots(
+                out_dir=tmp, vcf_path=vcf_path, snp_index_df=snp_df, sliding_window_df=win_df,
+                line_colors='#D55D00,#009E72,#FDB003', dot_color='#B3B8DD',
+                out_format='pdf', max_contigs=10,
+            )
+            self.assertTrue(os.path.isfile(os.path.join(tmp, 'snp_index.pdf')))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, 'snp_index_manhattan.pdf')))
+
+            import matplotlib.pyplot as plt
+            huge_fig = plt.figure(figsize=(10, 300))
+            try:
+                self.assertLessEqual(_effective_dpi(huge_fig, 150, False) * 300, 28000)
+            finally:
+                plt.close(huge_fig)
+
+    def test_trim_fastp_command_and_legacy_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd, t1, t2 = build_fastp_cmd('r1.fq.gz', 'r2.fq.gz', tmp, 'cultivar.0000', 32)
+            self.assertEqual(cmd[0], 'fastp')
+            self.assertIn('--detect_adapter_for_pe', cmd)
+            self.assertEqual(cmd[cmd.index('-w') + 1], '16')
+            self.assertTrue(cmd[cmd.index('-h') + 1].endswith(os.path.join('qc', 'fastp', 'cultivar.0000.html')))
+            self.assertTrue(cmd[cmd.index('-j') + 1].endswith(os.path.join('qc', 'fastp', 'cultivar.0000.json')))
+            self.assertTrue(t1.endswith('cultivar.0000.1.trim.fastq.gz'))
+            self.assertTrue(t2.endswith('cultivar.0000.2.trim.fastq.gz'))
+
+            with self.assertRaises(SystemExit):
+                build_fastp_cmd('r1.fq', 'r2.fq', tmp, 'c.0000', 4, trim_params='33,adp:2:30:10')
+
+    def test_trim_fastqs_catches_silent_fastp_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, 'fastq'), exist_ok=True)
+            os.makedirs(os.path.join(tmp, 'logs'), exist_ok=True)
+
+            def fake_run_cmd(cmd, log_path, append=True):
+                with open(log_path, 'a') as fh:
+                    fh.write('ERROR: sequence and quality have different length:\n')
+                with open(cmd[cmd.index('-o') + 1], 'wb') as o1, open(cmd[cmd.index('-O') + 1], 'wb') as o2:
+                    o1.write(b'partial')
+                    o2.write(b'partial')
+
+            with mock.patch('mutmap.preprocess.run_cmd', side_effect=fake_run_cmd):
+                with self.assertRaises(SystemExit) as ctx:
+                    trim_fastqs('r1.fq.gz', 'r2.fq.gz', tmp, 'bulk.0000', 4)
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertFalse(os.path.exists(os.path.join(tmp, 'fastq', 'bulk.0000.1.trim.fastq.gz')))
+            self.assertFalse(os.path.exists(os.path.join(tmp, 'fastq', 'bulk.0000.2.trim.fastq.gz')))
+
+    def test_run_pipeline_catches_upstream_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(sbp.CalledProcessError):
+                run_pipeline(
+                    [[sys.executable, '-c', 'import sys; sys.exit(2)'],
+                     [sys.executable, '-c', 'import sys; sys.stdin.read(); sys.exit(0)']],
+                    os.path.join(tmp, 'pipe.log'),
+                )
+
+    def test_calling_fai_chunking_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = os.path.join(tmp, 'ref.fa')
+            with open(ref + '.fai', 'w') as fh:
+                fh.write('chrA\t500000\t0\t80\t81\n')
+                fh.write('chrB\t100000\t0\t80\t81\n')
+                fh.write('chrC\t100000\t0\t80\t81\n')
+            os.makedirs(os.path.join(tmp, 'vcf'))
+            contigs = read_contigs(ref)
+            chunks = build_chunks(contigs, tmp, 'mutmap', threads=2)
+            self.assertGreaterEqual(len(chunks), 2)
+            self.assertEqual(chunks[0]['region_flag'], '-r')
+
+    def test_cli_validation_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vcf = os.path.join(tmp, 'v.vcf')
+            gff = os.path.join(tmp, 'g.gff3')
+            open(vcf, 'w').close()
+            open(gff, 'w').close()
+            parser = build_mutplot_parser()
+
+            bad_min = parser.parse_args(['-v', vcf, '-n', '20', '-o', tmp, '-m', '1.0'])
+            with self.assertRaises(SystemExit):
+                validate_mutplot_args(bad_min)
+
+            missing_ref = parser.parse_args(['-v', vcf, '-n', '20', '-o', tmp, '-g', gff])
+            with self.assertRaises(SystemExit):
+                validate_mutplot_args(missing_ref)
+
+            # MutMap CLI requires either -c or --wt-bulk
+            m_parser = build_mutmap_parser()
+            bad_neither = m_parser.parse_args(['-r', vcf, '-b', vcf, '-n', '20', '-o', os.path.join(tmp, 'new')])
+            with self.assertRaises(SystemExit):
+                validate_mutmap_args(bad_neither)
+
+    def test_variant_annotator_gff3_and_gtf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seq = ['N'] * 5000
+            for idx, b in enumerate('CCCCTTTTTT' + 'ATGAAACCT' + 'G'):
+                seq[1000 + idx] = b
+            for idx, b in enumerate('GTACGGGGAA'):
+                seq[1020 + idx] = b
+            for idx, b in enumerate('GTGAATAA' + 'AAAAAAA'):
+                seq[1030 + idx] = b
+
+            ref_fa = os.path.join(tmp, 'ref.fa')
+            with open(ref_fa, 'w') as fh:
+                fh.write('>chr1\n' + ''.join(seq) + '\n')
+
+            gff_path = os.path.join(tmp, 'genes.gff3')
+            with open(gff_path, 'w') as fh:
+                fh.write('##gff-version 3\n')
+                fh.write('chr1\tsim\tgene\t1001\t1045\t.\t+\t.\tID=G_POS;Name=G_POS\n')
+                fh.write('chr1\tsim\tmRNA\t1001\t1045\t.\t+\t.\tID=G_POS.1;Parent=G_POS\n')
+                fh.write('chr1\tsim\texon\t1001\t1020\t.\t+\t.\tParent=G_POS.1\n')
+                fh.write('chr1\tsim\texon\t1031\t1045\t.\t+\t.\tParent=G_POS.1\n')
+                fh.write('chr1\tsim\tCDS\t1011\t1020\t.\t+\t0\tParent=G_POS.1\n')
+                fh.write('chr1\tsim\tCDS\t1031\t1038\t.\t+\t2\tParent=G_POS.1\n')
+
+            ann = VariantAnnotator(ref_fa, gff_path)
+            self.assertIn('|start_lost|HIGH|G_POS|', ann.annotate_variant('chr1', 1011, 'A', 'G'))
+            self.assertIn('|missense_variant|MODERATE|G_POS|', ann.annotate_variant('chr1', 1014, 'A', 'C'))
+            self.assertIn('|frameshift_variant|HIGH|G_POS|', ann.annotate_variant('chr1', 1014, 'AA', 'A'))
+
+            gtf_path = os.path.join(tmp, 'genes.gtf')
+            with open(gtf_path, 'w') as fh:
+                fh.write('chr1\tsim\texon\t1001\t1020\t.\t+\t.\tgene_id "G1"; transcript_id "G1.1"; gene_name "SymG1";\n')
+                fh.write('chr1\tsim\tCDS\t1011\t1020\t.\t+\t0\tgene_id "G1"; transcript_id "G1.1"; gene_name "SymG1";\n')
+                fh.write('chr1\tsim\texon\t1031\t1045\t.\t+\t.\tgene_id "G1"; transcript_id "G1.1"; gene_name "SymG1";\n')
+                fh.write('chr1\tsim\tCDS\t1031\t1038\t.\t+\t2\tgene_id "G1"; transcript_id "G1.1"; gene_name "SymG1";\n')
+
+            in_vcf = os.path.join(tmp, 'raw.vcf')
+            out_vcf = os.path.join(tmp, 'ann.vcf.gz')
+            with open(in_vcf, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n')
+                fh.write('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tcultivar\tbulk\n')
+                fh.write('chr1\t1011\t.\tA\tG\t50\t.\tDP=30\tGT:AD\t0/0:20,0\t1/1:0,20\n')
+            VariantAnnotator(ref_fa, gtf_path).annotate_vcf(in_vcf, out_vcf)
+            with gzip.open(out_vcf, 'rt') as gz_fh:
+                body = [ln for ln in gz_fh if not ln.startswith('#')]
+            self.assertIn('ANN=G|start_lost|HIGH|SymG1|G1|', body[0])
+
+    def test_claude_review_fixes_mutmap(self):
+        # C1: MutMap+ rejects fixed_alt (>=0.9 in both bulks) even with 1 error REF read (1,29 / 0,30)
+        vf_plus = VariantFilter(8, 250, 0.3, 7, mutmap_plus=True)
+        fixed_err = vf_plus.apply('0/1', '1,29', '0,30', None)
+        self.assertEqual(fixed_err['type'], 'discard')
+        self.assertEqual(fixed_err['reason'], 'fixed_alt')
+        fixed_clean = vf_plus.apply('1/1', '0,30', '0,30', None)
+        self.assertEqual(fixed_clean['reason'], 'monomorphic')
+        causal = vf_plus.apply('0/1', '20,10', '0,30', None)
+        self.assertEqual(causal['type'], 'keep')
+        self.assertAlmostEqual(causal['SNPindex'], 1.0 - 10.0 / 30.0, places=4)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Verify MutMap+ CULTIVAR_GT omission vs standard MutMap CULTIVAR_GT presence + co-located SNP/indel
+            vcf_std = os.path.join(tmp, 'std.vcf')
+            with open(vcf_std, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tcultivar\tbulk\n')
+                fh.write('chr1\t50\t.\tA\tG\t50\t.\tANN=G|missense_variant|MODERATE|GeneS|GeneS|\tGT:AD\t1/1:0,20\t0/0:20,0\n')
+                fh.write('chr1\t50\t.\tAT\tA\t50\t.\tANN=A|frameshift_variant|HIGH|GeneI|GeneI|\tGT:AD\t0/0:20,0\t1/1:0,20\n')
+            df_std = pd.DataFrame([
+                ('chr1', 50, 'snp', 'MODERATE', 20, 0.8, 0.7, 1.0),
+                ('chr1', 50, 'indel', 'HIGH', 20, 0.8, 0.7, 1.0),
+            ], columns=['CHROM', 'POSI', 'variant', 'impact', 'depth', 'p99', 'p95', 'SNPindex'])
+            cands = write_candidate_variants(tmp, df_std, vcf_std, has_annotation=True, mutmap_plus=False)
+            by_var = {r['VARIANT']: r for r in cands}
+            self.assertEqual(by_var['snp']['CULTIVAR_GT'], '1/1')
+            self.assertEqual(by_var['indel']['REF'], 'AT')
+
+            cands_plus = write_candidate_variants(tmp, df_std, vcf_std, has_annotation=True, mutmap_plus=True)
+            self.assertNotIn('CULTIVAR_GT', cands_plus[0])
+
+            # Packaging & QC defaults
+            self.assertIn('-l 50', DEFAULT_FASTP_PARAMS)
+            self.assertEqual(build_index_cmd('minibwa', 'r.fa', 4, low_mem=True), ['minibwa', 'index', '-l', 'r.fa'])
+            self.assertEqual(sorted(['chr10', 'chr2', 'chr1'], key=natural_chrom_key), ['chr1', 'chr2', 'chr10'])
+
+            # QC & resume checks
+            fq1 = os.path.join(tmp, 'r1.fq.gz')
+            fq2 = os.path.join(tmp, 'r2.fq.gz')
+            with gzip.open(fq1, 'wt') as f1, gzip.open(fq2, 'wt') as f2:
+                f1.write('@r1\nACGTACGTAC\n+\nIIIIIIIIII\n')
+                f2.write('@r1\nTGCATGCATG\n+\nIIIIIIIIII\n')
+            self.assertEqual(collect_fastq_metrics(fq1, fq2, 's0', 'cultivar')['r1_mean_len'], 10.0)
+            md_stats = os.path.join(tmp, 'm.stats')
+            with open(md_stats, 'w') as fh:
+                fh.write('EXAMINED: 200\nDUPLICATE TOTAL: 70\n')
+            self.assertEqual(parse_markdup_stats(md_stats)['duplicate_rate'], 0.35)
+            diag = diagnose_parameters({'fastq': [], 'bam': {'cultivar': {'duplicate_rate': 0.35}}}, {'min_depth': 8}, tool='mutmap')
+            self.assertTrue(any('duplicate' in w['message'].lower() for w in diag['warnings']))
+
+            os.makedirs(os.path.join(tmp, 'res', 'logs'))
+            _check_and_save_resume_state(os.path.join(tmp, 'res'), {'mode': 'mutmap', 'aligner': 'minibwa'}, True, False)
+            with self.assertRaises(SystemExit):
+                _check_and_save_resume_state(os.path.join(tmp, 'res'), {'mode': 'mutmap+', 'aligner': 'minibwa'}, True, True)
+            self.assertFalse(_ref_index_ready('bwa', os.path.join(tmp, 'none'), aligner_needed=True))
+            self.assertIsNotNone(prepare_bam)
+
+    def test_auto_params_trim_and_warnings(self):
+        dmin_lo, _, dmax_lo, _, _ = resolve_depth_bounds(
+            'auto', 'auto', {'cultivar': {'median': 8, 'p99': 25}, 'bulk': {'median': 9, 'p99': 22}}
+        )
+        self.assertEqual((dmin_lo, dmax_lo), (4, 50))
+
+        dmin_hi, _, dmax_hi, _, _ = resolve_depth_bounds(
+            'auto', 'auto', {'cultivar': {'median': 180, 'p99': 260}, 'bulk': {'median': 200, 'p99': 280}}
+        )
+        self.assertEqual((dmin_hi, dmax_hi), (8, 600))
+
+        rice_contigs = {'Chr{:02d}'.format(i): 30_000_000 for i in range(1, 13)}
+        for i in range(50):
+            rice_contigs['scaf_{}'.format(i)] = 50_000
+        self.assertEqual(resolve_min_contig_len('auto', rice_contigs)[0], 1_000_000)
+
+        mut_df = pd.DataFrame({
+            'CHROM': ['Chr{:02d}'.format((i % 12) + 1) for i in range(900)],
+            'POSI': [1 + (i * 100_000) % 29_000_000 for i in range(900)],
+            'variant': ['snp'] * 900,
+        })
+        w_mut, _, s_mut, _, _ = resolve_window_and_step('auto', 'auto', mut_df, rice_contigs, tool='mutmap')
+        self.assertEqual((w_mut, s_mut), (4000, 200))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for rlen, exp_l in ((36, '-l 25'), (50, '-l 35'), (75, '-l 50')):
+                fq1 = os.path.join(tmp, 'len_{}_1.fq.gz'.format(rlen))
+                fq2 = os.path.join(tmp, 'len_{}_2.fq.gz'.format(rlen))
+                with gzip.open(fq1, 'wt') as f1, gzip.open(fq2, 'wt') as f2:
+                    f1.write('@r1\n{}\n+\n{}\n'.format('A' * rlen, 'I' * rlen))
+                    f2.write('@r1\n{}\n+\n{}\n'.format('C' * rlen, 'I' * rlen))
+                tp, _ = resolve_fastp_params(fq1, fq2, None)
+                self.assertIn(exp_l, tp)
+
+            ref = os.path.join(tmp, 'r.fa')
+            fq = os.path.join(tmp, 's.fq.gz')
+            bam = os.path.join(tmp, 's.bam')
+            open(ref, 'w').close()
+            open(fq, 'w').close()
+            open(bam, 'w').close()
+            mp = build_mutmap_parser()
+
+            cfg_fq = validate_mutmap_args(mp.parse_args([
+                '-r', ref, '-c', fq + ',' + fq, '-b', fq + ',' + fq,
+                '-n', '20', '-o', os.path.join(tmp, 'm1'),
+            ]))
+            self.assertTrue(cfg_fq.trim)
+            self.assertEqual(cfg_fq.min_depth, 'auto')
+            self.assertEqual(cfg_fq.seed, 42)
+
+            cfg_notrim = validate_mutmap_args(mp.parse_args([
+                '-r', ref, '-c', fq + ',' + fq, '-b', fq + ',' + fq,
+                '-n', '20', '--no-trim', '-o', os.path.join(tmp, 'm2'),
+            ]))
+            self.assertFalse(cfg_notrim.trim)
+
+            cfg_bam = validate_mutmap_args(mp.parse_args([
+                '-r', ref, '-c', bam, '-b', bam, '-n', '20', '-o', os.path.join(tmp, 'm3'),
+            ]))
+            self.assertFalse(cfg_bam.trim)
+
+            with self.assertRaises(SystemExit):
+                validate_mutmap_args(mp.parse_args([
+                    '-r', ref, '-c', fq + ',' + fq, '-b', fq + ',' + fq,
+                    '-n', '20', '-T', '--no-trim', '-o', os.path.join(tmp, 'm4'),
+                ]))
+
+            vcf = os.path.join(tmp, 'auto.vcf')
+            with open(vcf, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n')
+                for idx in range(1, 25):
+                    fh.write('##contig=<ID=Chr{:02d},length={}>\n'.format(idx, 30_000_000 if idx <= 12 else 50_000))
+                fh.write('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tcultivar\tbulk\n')
+                for idx in range(30):
+                    fh.write('Chr01\t{}\t.\tA\tG\t50\t.\tMQ=50\tGT:AD\t0/0:8,0\t1/1:0,8\n'.format(1000 * (idx + 1)))
+
+            out_noauto = os.path.join(tmp, 'noauto')
+            s_noauto = run_plot_pipeline(PlotConfig(
+                vcf=vcf, out=out_noauto, n_rep=200, no_auto_params=True
+            ))
+            self.assertEqual(s_noauto['parameters_resolved']['min_depth'], CLASSIC_DEFAULTS['min_depth'])
+            self.assertEqual(s_noauto['parameters_resolved']['max_depth'], CLASSIC_DEFAULTS['max_depth'])
+            self.assertEqual(s_noauto['parameters_resolved']['window'], CLASSIC_DEFAULTS['window'])
+            self.assertEqual(s_noauto['parameters_resolved']['step'], CLASSIC_DEFAULTS['step'])
+            self.assertEqual(s_noauto['parameters_resolved']['min_contig_len'], CLASSIC_DEFAULTS['min_contig_len'])
+
+            out_auto = os.path.join(tmp, 'auto')
+            s_auto = run_plot_pipeline(PlotConfig(vcf=vcf, out=out_auto, n_rep=200))
+            self.assertEqual(s_auto['parameters_resolved']['min_depth'], 4)
+            self.assertEqual(s_auto['parameters_resolved']['max_depth'], 50)
+            self.assertEqual(s_auto['parameters_resolved']['min_contig_len'], 1_000_000)
+            self.assertIn('mutplot', s_auto['reproducible_command'])
+            with open(os.path.join(out_auto, 'qc', 'qc_summary.tsv')) as qfh:
+                self.assertIn('parameter\tresolved\tmin_depth\t4\t', qfh.read())
+
+            diag_manual = diagnose_parameters(
+                {
+                    'n_contigs': 24,
+                    'median_chr_bp': 300_000,
+                    'fastq': [],
+                    'bam': {},
+                    'filter_summary': {'total_vcf_records': 30, 'discard_reasons': {'depth': 15}},
+                    'variant': {'depths': {'cultivar': {'median': 10.0, 'p95': 20.0, 'p99': 25.0}}},
+                    'window': {'median_variants_per_window': 3.0, 'pct_empty_windows': 4.0},
+                },
+                {'min_depth': 2, 'max_depth': 250, 'window': 2000, 'step': 3000, 'min_contig_len': 0},
+                tool='mutmap',
+                auto_meta={'auto_recommendations': {'rec_min_depth': 5, 'rec_max_depth': 50, 'rec_window_kb': 50, 'rec_min_contig_len': 1_000_000, 'median_chr_bp': 300_000}},
+            )
+            warn_params = {w['parameter'] for w in diag_manual['warnings']}
+            self.assertIn('-D / --max-depth', warn_params)
+            self.assertIn('-w / --window', warn_params)
+            self.assertIn('-s / --step', warn_params)
+            self.assertIn('--min-contig-len', warn_params)
+
+
+if __name__ == '__main__':
+    unittest.main()
