@@ -28,7 +28,11 @@ qc_dir = os.path.join(out_dir, 'qc')
 
 assert os.path.isfile(os.path.join(vcf_dir, 'mutmap.vcf.gz'))
 assert os.path.isfile(os.path.join(vcf_dir, 'mutmap.vcf.gz.tbi'))
-leftover = [f for f in os.listdir(vcf_dir) if f not in ('mutmap.vcf.gz', 'mutmap.vcf.gz.tbi')]
+allowed = {
+    'mutmap.vcf.gz', 'mutmap.vcf.gz.tbi', 'mutmap.vcf.gz.csi',
+    'mutmap.annotated.vcf.gz', 'mutmap.annotated.vcf.gz.tbi', 'mutmap.annotated.vcf.gz.csi',
+}
+leftover = [f for f in os.listdir(vcf_dir) if f not in allowed]
 assert leftover == [], f'Unexpected leftover files in vcf/: {leftover}'
 
 for img in ('snp_index.png', 'snp_index_manhattan.png'):

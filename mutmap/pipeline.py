@@ -200,9 +200,57 @@ def _vcf_ready(out_dir, prefix):
     return _nonempty(vcf) and (_nonempty(vcf + '.tbi') or _nonempty(vcf + '.csi'))
 
 
+def _file_fingerprint(path):
+    """Return path/size/mtime_ns metadata dict for an existing file, or None."""
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return {
+        'path': os.path.abspath(path),
+        'size': int(st.st_size),
+        'mtime_ns': int(st.st_mtime_ns),
+    }
+
+
+def _input_fingerprints(sample_groups):
+    """Collect input FASTQ and BAM fingerprints keyed by sample group label."""
+    out = {}
+    for label, fastqs, bams in sample_groups:
+        fq_fps = []
+        for pair in fastqs:
+            r1, r2 = pair.split(',')
+            fq_fps.append([_file_fingerprint(r1), _file_fingerprint(r2)])
+        bam_fps = [_file_fingerprint(b) for b in bams]
+        out[label] = {'fastqs': fq_fps, 'bams': bam_fps}
+    return out
+
+
+def _invalidate_vcf_artifacts(out_dir, prefix):
+    """Remove existing VCF and index files when upstream BAMs were rebuilt."""
+    vcf_dir = os.path.join(out_dir, 'vcf')
+    removed = False
+    for name in (
+        '{}.vcf.gz'.format(prefix),
+        '{}.vcf.gz.tbi'.format(prefix),
+        '{}.vcf.gz.csi'.format(prefix),
+        '{}.annotated.vcf.gz'.format(prefix),
+        '{}.annotated.vcf.gz.tbi'.format(prefix),
+        '{}.annotated.vcf.gz.csi'.format(prefix),
+    ):
+        p = os.path.join(vcf_dir, name)
+        if os.path.lexists(p):
+            os.remove(p)
+            removed = True
+    return removed
+
+
 def _check_and_save_resume_state(out_dir, state, has_fastqs, resume):
     state_path = os.path.join(out_dir, 'logs', '.cache', 'pipeline_state.json')
     os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    prev = {}
     if resume and os.path.isfile(state_path):
         try:
             with open(state_path, 'r') as fh:
@@ -216,10 +264,32 @@ def _check_and_save_resume_state(out_dir, state, has_fastqs, resume):
                     'Use a new output directory.\n\n'.format(timestamp(), prev.get('mode'), state['mode'])
                 )
                 sys.exit(1)
+            if 'ref' in prev and prev.get('ref') != state.get('ref'):
+                sys.stderr.write(
+                    '{} Error: Cannot --resume with different reference FASTA. '
+                    'Use a new output directory.\n\n'.format(timestamp())
+                )
+                sys.exit(1)
             any_bam = any(
                 os.path.isfile(os.path.join(out_dir, 'bam', '{}.bam'.format(lbl)))
                 for lbl in ('cultivar', 'wt_bulk', 'bulk')
             )
+            if any_bam:
+                if 'inputs' in prev and prev.get('inputs') != state.get('inputs'):
+                    sys.stderr.write(
+                        '{} Error: Cannot --resume existing BAMs with modified or different input FASTQ/BAM files. '
+                        'Remove stale BAMs or use a new output directory.\n\n'.format(timestamp())
+                    )
+                    sys.exit(1)
+                for trim_key in ('trim', 'trim_params', 'adapter', 'no_auto_params'):
+                    if trim_key in prev and prev.get(trim_key) != state.get(trim_key):
+                        sys.stderr.write(
+                            '{} Error: Cannot --resume existing BAMs with changed "{}" ({} -> {}). '
+                            'Remove stale BAMs or use a new output directory.\n\n'.format(
+                                timestamp(), trim_key, prev.get(trim_key), state.get(trim_key)
+                            )
+                        )
+                        sys.exit(1)
             if has_fastqs and any_bam and prev.get('aligner') != state['aligner']:
                 sys.stderr.write(
                     '{} Error: Cannot --resume existing BAMs with different --aligner ("{}" -> "{}").\n\n'.format(
@@ -237,9 +307,12 @@ def _check_and_save_resume_state(out_dir, state, has_fastqs, resume):
                             )
                         )
                         sys.exit(1)
+            if 'resolved_trim_by_sample' in prev and 'resolved_trim_by_sample' not in state:
+                state['resolved_trim_by_sample'] = prev['resolved_trim_by_sample']
 
     with open(state_path, 'w') as fh:
         json.dump(state, fh, indent=2)
+    return prev
 
 
 def _assemble_qc(cfg, filter_stats, upstream_qc=None, window_qc=None, auto_meta=None):
@@ -250,6 +323,7 @@ def _assemble_qc(cfg, filter_stats, upstream_qc=None, window_qc=None, auto_meta=
     qc_data = {
         'ref_len_bp': upstream.get('ref_len_bp'),
         'n_contigs': meta.get('n_contigs'),
+        'contig_n50_bp': auto_recs.get('contig_n50_bp'),
         'median_chr_bp': auto_recs.get('median_chr_bp'),
         'fastq': upstream.get('fastq', []),
         'bam': upstream.get('bam', {}),
@@ -407,6 +481,11 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
         'seed': reason_seed,
     }
     trim_by_sample = (upstream_qc or {}).get('trim_params_by_sample') or {}
+    if trim_by_sample:
+        resolved_params['trim_params_by_sample'] = {
+            sid: info.get('trim_params', '')
+            for sid, info in trim_by_sample.items()
+        }
     unique_trim = {v.get('trim_params') for v in trim_by_sample.values() if v.get('trim_params')}
     if len(unique_trim) > 1:
         auto_reasons['trim_params'] = '; '.join(
@@ -559,16 +638,23 @@ def run_full_pipeline(cfg: PipelineConfig):
     bam_min_depth = 8 if is_auto(cfg.min_depth) else int(cfg.min_depth)
     bam_max_depth = 250 if is_auto(cfg.max_depth) else int(cfg.max_depth)
 
+    sample_groups = [(s1_label, s1_fq, s1_bam), ('bulk', bulk_fq, bulk_bam)]
     state = {
         'mode': 'mutmap+' if mutmap_plus else 'mutmap',
         'aligner': cfg.aligner,
+        'ref': _file_fingerprint(cfg.ref),
+        'inputs': _input_fingerprints(sample_groups),
+        'trim': effective_trim,
+        'trim_params': cfg.trim_params,
+        'adapter': _file_fingerprint(cfg.adapter) if cfg.adapter else None,
+        'no_auto_params': cfg.no_auto_params,
         'min_mq': cfg.min_mq,
         'min_bq': cfg.min_bq,
         'adjust_mq': cfg.adjust_mq,
         'skip_indels': cfg.skip_indels,
         'max_depth': cfg.max_depth,
     }
-    _check_and_save_resume_state(cfg.out, state, has_fastqs=has_fastqs, resume=cfg.resume)
+    prev_state = _check_and_save_resume_state(cfg.out, state, has_fastqs=has_fastqs, resume=cfg.resume)
 
     sym_ref = os.path.join(cfg.out, 'ref', os.path.basename(cfg.ref))
     _symlink_if_needed(cfg.ref, sym_ref, 'Reference FASTA', resume=cfg.resume)
@@ -588,12 +674,13 @@ def run_full_pipeline(cfg: PipelineConfig):
         )
 
     ref_len_bp = _read_ref_len(sym_ref)
-    sample_groups = [(s1_label, s1_fq, s1_bam), ('bulk', bulk_fq, bulk_bam)]
     final_bams = []
     fastq_qc_list = []
     bam_qc_dict = {}
     last_trim_info = {}
     trim_info_by_sample = {}
+    saved_trim_map = (prev_state.get('resolved_trim_by_sample') or {}) if isinstance(prev_state, dict) else {}
+    any_bam_rebuilt = False
 
     for label, fastqs, bams in sample_groups:
         out_bam = os.path.join(cfg.out, 'bam', '{}.bam'.format(label))
@@ -611,15 +698,24 @@ def run_full_pipeline(cfg: PipelineConfig):
                     ref_len_bp=ref_len_bp,
                 )
                 if effective_trim:
-                    tp, tr = resolve_fastp_params(
-                        r1, r2, cfg.trim_params, no_auto_params=cfg.no_auto_params, adapter=cfg.adapter
-                    )
+                    saved = saved_trim_map.get(sample_id)
+                    if isinstance(saved, dict) and saved.get('trim_params'):
+                        tp = saved['trim_params']
+                        tr = saved.get('reason', 'resumed from pipeline_state')
+                    elif os.path.isfile(r1) and os.path.isfile(r2):
+                        tp, tr = resolve_fastp_params(
+                            r1, r2, cfg.trim_params, no_auto_params=cfg.no_auto_params, adapter=cfg.adapter
+                        )
+                    else:
+                        tp = cfg.trim_params or ''
+                        tr = 'resumed (original FASTQs unavailable)'
                     last_trim_info = {'trim_params': tp, 'reason': tr}
                     trim_info_by_sample[sample_id] = last_trim_info
                     fq_m['trim_params'] = tp
                     fq_m['trim_reason'] = tr
                 fastq_qc_list.append(fq_m)
         else:
+            any_bam_rebuilt = True
             chunk_bams = []
             for idx, bam in enumerate(bams):
                 dst_bam = os.path.join(cfg.out, 'bam', '{}.1{:03d}.bam'.format(label, idx))
@@ -675,12 +771,26 @@ def run_full_pipeline(cfg: PipelineConfig):
             min_depth=bam_min_depth,
             max_depth=bam_max_depth,
             markdup_stats_path=os.path.join(cfg.out, 'logs', '.cache', '{}.markdup.stats'.format(label)),
+            prefilter_stats_path=os.path.join(cfg.out, 'logs', '.cache', '{}.prefilter.flagstat.json'.format(label)),
             cache_path=os.path.join(cfg.out, 'logs', '.cache', '{}.bam_qc.json'.format(label)),
         )
 
+    if trim_info_by_sample:
+        state['resolved_trim_by_sample'] = trim_info_by_sample
+        state_path = os.path.join(cfg.out, 'logs', '.cache', 'pipeline_state.json')
+        try:
+            with open(state_path, 'w') as fh:
+                json.dump(state, fh, indent=2)
+        except OSError:
+            pass
+
     mpileup_max_depth = resolve_mpileup_max_depth(cfg.max_depth, bam_qc_dict, no_auto_params=cfg.no_auto_params)
     vcf_path = os.path.join(cfg.out, 'vcf', 'mutmap.vcf.gz')
-    if cfg.resume and _vcf_ready(cfg.out, 'mutmap'):
+    if any_bam_rebuilt and _vcf_ready(cfg.out, 'mutmap'):
+        print(timestamp(), 'Upstream BAM(s) rebuilt; invalidating stale VCF artifacts.', flush=True)
+        _invalidate_vcf_artifacts(cfg.out, 'mutmap')
+
+    if cfg.resume and not any_bam_rebuilt and _vcf_ready(cfg.out, 'mutmap'):
         print(timestamp(), 'Skipping variant calling (--resume).', flush=True)
     else:
         print(timestamp(), 'Calling biallelic variants with bcftools.', flush=True)
