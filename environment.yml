@@ -3,18 +3,15 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python>=3.8
-  - bwa
-  - samtools
-  - bcftools
-  - htslib
-  - snpeff
-  - trimmomatic
+  - python>=3.9
+  - minibwa>=0.2
+  - samtools>=1.17
+  - bcftools>=1.17
+  - htslib>=1.17
+  - fastp>=0.23
   - matplotlib
   - numpy
   - pandas
-  - seaborn
-  - openjdk
   - pip
   - pip:
-      - -e .
+      - .

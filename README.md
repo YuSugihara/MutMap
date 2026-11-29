@@ -1,379 +1,265 @@
-# MutMap User Guide
-#### version 2.4.1
+# MutMap
 
-## Table of contents
-- [What is MutMap?](#what-is-mutmap)
-- [Installation](#installation)
-  + [Dependencies](#dependencies)
-  + [Installation via bioconda](#installation-via-bioconda)
-  + [Installation via environment file](#installation-via-environment-file)
-- [Usage](#usage)
-  + [Example 1 : run MutMap from FASTQ without trimming](#example-1--run-mutmap-from-fastq-without-trimming)
-  + [Example 2 : run MutMap from FASTQ with trimming](#example-2--run-mutmap-from-fastq-with-trimming)
-  + [Example 3 : run MutMap from BAM](#example-3--run-mutmap-from-bam)
-  + [Example 4 : run MutMap from multiple FASTQs and BAMs](#example-4--run-mutmap-from-multiple-fastqs-and-bams)
-  + [Example 5 : run MutPlot from VCF](#example-5--run-mutplot-from-vcf)
-- [Outputs](#outputs)
-- [Additional Resources](#additional-resources)
-  + [MutMap commands breakdown](#mutmap-commands-breakdown)
-  + [Build a custom SnpEff database](#build-a-custom-snpEff-database)
-- [Frequently Asked Questions](#frequently-asked-questions)
-  + [Choosing the reference genome](#choosing-the-reference-genome)
-  + [When there are many contigs](#when-there-are-many-contigs)
-  + [How to filter for higher-confidence SNPs](#how-to-filter-for-higher-confidence-snps)
-  + [About multiple testing correction](#about-multiple-testing-correction)
-  + [Troubleshooting common errors](#troubleshooting-common-errors)
+[![GitHub release](https://img.shields.io/github/v/release/YuSugihara/MutMap.svg)](https://github.com/YuSugihara/MutMap/releases)
+[![DOI](https://img.shields.io/badge/DOI-10.7717%2Fpeerj.13170-blue.svg)](https://doi.org/10.7717/peerj.13170)
+[![Viewer](https://img.shields.io/badge/Viewer-SNPindexViewer-orange.svg)](https://yusugihara.github.io/SNPindexViewer/)
 
-## What is MutMap?
-<img src="https://github.com/YuSugihara/MutMap/blob/master/images/1_logo.png" width=200>
+<img src="https://github.com/YuSugihara/MutMap/blob/master/images/1_logo.png" width="200" alt="MutMap logo">
 
-Bulked segregant analysis, as implemented in MutMap ([Abe et al., 2012](https://www.nature.com/articles/nbt.2095)), is a powerful and efficient method to identify agronomically important loci in crop plants. MutMap requires whole-genome resequencing of a single individual from the original cultivar and the pooled sequences of F2 progeny from a cross between the original cultivar and mutant. MutMap uses the sequence of the original cultivar to polarize the site frequencies of neighbouring markers and identifies loci with an unexpected site frequency, simulating the genotype of F2 progeny. **The updated pipeline is approximately 5-8 times faster than the previous pipeline, is easier for novice users to use, and can be easily installed through bioconda with all dependencies.**
+**MutMap** ([Abe et al., 2012](https://www.nature.com/articles/nbt.2095); [Sugihara et al., 2022](https://doi.org/10.7717/peerj.13170)) is a bulked segregant analysis (BSA) pipeline for identifying EMS-induced or recessive causal mutations in F2 mutant bulks relative to the wild-type cultivar (or wild-type F2 bulk in MutMap+ mode).
 
 #### Citation
-- Yu Sugihara, Lester Young, Hiroki Yaegashi, Satoshi Natsume, Daniel J. Shea, Hiroki Takagi, Helen Booker, Hideki Innan, Ryohei Terauchi, Akira Abe (2022). [High performance pipeline for MutMap and QTL-seq](https://doi.org/10.7717/peerj.13170). PeerJ, 10:e13170.
+- Yu Sugihara, Lester Young, Hiroki Yaegashi, Satoshi Natsume, Daniel J. Shea, Hiroki Takagi, Helen Booker, Hideki Innan, Ryohei Terauchi, Akira Abe (2022). [High performance pipeline for MutMap and QTL-seq](https://doi.org/10.7717/peerj.13170). *PeerJ*, 10:e13170.
+- Akira Abe, Shunichi Kosugi, Kentaro Yoshida, Satoshi Natsume, Hiroki Takagi, Hiroyuki Kanzaki, Hideo Matsumura, Kakoto Yoshida, Chikako Mitsuoka, Muluneh Tamiru, Hideki Innan, Liliana Cano, Sophien Kamoun, Ryohei Terauchi (2012). [Genome sequencing reveals agronomically important loci in rice using MutMap](https://www.nature.com/articles/nbt.2095). *Nature Biotechnology*, 30:174-179.
 
-- Akira Abe, Shunichi Kosugi, Kentaro Yoshida, Satoshi Natsume, Hiroki Takagi, Hiroyuki Kanzaki, Hideo Matsumura, Kakoto Yoshida, Chikako Mitsuoka, Muluneh Tamiru, Hideki Innan, Liliana Cano, Sophien Kamoun & Ryohei Terauchi (2012). [Genome sequencing reveals agronomically important loci in rice using MutMap](https://www.nature.com/articles/nbt.2095). Nature Biotechnol. 30:174-179.
+## Table of Contents
+- [Workflow](#workflow)
+- [Quick Start](#quick-start)
+- [What's New in v3.0.0](#whats-new-in-v300)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Outputs](#outputs)
+- [Interactive Viewer](#interactive-viewer)
 
-## Installation
-### Dependencies
-#### Software
-- [BWA](http://bio-bwa.sourceforge.net/)
-- [SAMtools](http://samtools.sourceforge.net/)
-- [BCFtools](http://samtools.github.io/bcftools/)
-- [SnpEff](http://snpeff.sourceforge.net/)
-- [Trimmomatic](http://www.usadellab.org/cms/?page=trimmomatic)
+---
 
-#### Python (>=3.5) libraries
-- matplotlib
-- numpy
-- pandas
-- seaborn (optional)
+## Workflow
 
-### Installation via bioconda
-You can install MutMap via [bioconda](https://bioconda.github.io/index.html).
-```
-conda create -c bioconda -n mutmap mutmap
+<img src="images/3_workflow.svg" width="480" alt="MutMap workflow">
+
+---
+
+## Quick Start
+
+Install directly from source using `environment.yml`:
+
+```bash
+git clone https://github.com/YuSugihara/MutMap.git && cd MutMap
+conda env create -f environment.yml
 conda activate mutmap
 ```
 
-### Installation via environment file
-If you install from this repository, `environment.yml` is the easiest way to install MutMap with external dependencies in one step.
+Run an end-to-end MutMap analysis (`fastp` trimming is enabled automatically for FASTQs) with built-in GFF3 gene annotation (`-g`):
+
+```bash
+mutmap -r reference.fasta \
+       -c cultivar.1.fastq.gz,cultivar.2.fastq.gz \
+       -b bulk.1.fastq.gz,bulk.2.fastq.gz \
+       -n 20 -g genes.gff3 -t 8 -o results_mutmap
 ```
+
+Open the auto-generated self-contained offline **`results_mutmap/report.html`** directly in any browser (zero installation/internet required; pass `--no-html-report` to skip), or drop `results_mutmap` onto **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**. To verify your installation quickly on the bundled lightweight multi-chromosome example dataset (`example/`):
+
+```bash
+bash example/mutmap.sh
+```
+
+---
+
+## What's New in v3.0.0
+- **Standalone interactive HTML report (`OUT_DIR/report.html`)**: Automatically generates an offline, single-file interactive viewer report (zero installation or GitHub Pages needed; pass `--no-html-report` to skip), with the **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)** web app also available on GitHub Pages.
+- **Simulation-free exact null thresholds (`--null-method exact`)**: Computes analytical p95/p99 thresholds directly from the exact discrete probability mass function by default — deterministic, zero Monte Carlo noise, and orders of magnitude faster (legacy simulation remains available via `--null-method sim`).
+- **100% Java-free**: Replaced Trimmomatic with **`fastp`** (enabled by default for FASTQ inputs; skip with `--no-trim`) and replaced SnpEff as the primary annotator with a low-memory **pure-Python GFF3/GTF annotator** (`-g / --gff`; legacy `-e / --snpEff` remains optional).
+- **QC-driven `auto` parameters & diagnostics**: Automatically tunes depth filters (`-d`, `-D`), sliding-window size/step (`-w`, `-s`), scaffold cutoff (`--min-contig-len`), and `fastp -l`, extracts FASTQ/BAM/VCF/window QC metrics into `qc/qc_metrics.json` and `qc/qc_summary.tsv` with actionable warnings, and records a copy-pasteable `reproducible_command` in `summary.json` (disable via `--no-auto-params`).
+- **MutMap+ support (`--wt-bulk`)**: Compare a wild-type F2 bulk directly against a mutant F2 bulk ($\Delta\text{SNP-index}$) without parental resequencing, automatically filtering fixed-ALT (`>= 0.9` in both bulks) background polymorphisms (plus **v2.4.1** cultivar `1/1` polarization fix).
+- **`minibwa` default aligner**: Uses [`minibwa`](https://github.com/lh3/minibwa) by default (`--minibwa-low-mem` supported for huge genomes), with `--aligner bwa` and `--aligner bwa-mem2` also supported.
+- **Clean role-based outputs & genome-wide Manhattan plot**: Organizes results uniformly across both `mutmap` and `mutplot` (`plots/`, `candidates/`, `tables/`, `qc/`, `vcf/`, `report.html`, `summary.json`), alongside per-chromosome plots.
+- **Modular architecture & Python API**: Clean-slate implementation under `mutmap/` (`cli`, `pipeline`, `exec`, `preprocess`, `align`, `calling`, `annotate`, `index`, `window`, `qc`, `plotting`) with $O(N + W)$ smoothing, `--resume` state validation, `--chroms` / automatic DPI clamping, and `mutmap.run_full_pipeline` / `mutmap.run_plot_pipeline`.
+
+See [CHANGELOG.md](CHANGELOG.md) for full details and v2 migration notes.
+
+---
+
+## Installation
+
+### Option 1: From source via `environment.yml`
+Installs all native bioinformatics binaries (`minibwa`, `samtools`, `bcftools`, `htslib`, `fastp`) from `conda-forge`/`bioconda` together with the local `mutmap` package in one command (without requiring the `mutmap` Bioconda recipe):
+
+```bash
 git clone https://github.com/YuSugihara/MutMap.git
 cd MutMap
 conda env create -f environment.yml
 conda activate mutmap
 ```
-MutMap also checks required external commands at startup and reports missing commands before running the pipeline.
+
+### Option 2: Via Bioconda
+```bash
+conda create -c bioconda -n mutmap mutmap
+conda activate mutmap
+```
+
+### Option 3: Python package only (`mutplot` or pre-installed binaries)
+If `minibwa` (or `bwa`/`bwa-mem2`), `samtools`, `bcftools`, `tabix`, and `fastp` are already on `PATH` (or if you only run `mutplot` on an existing VCF):
+
+```bash
+pip install git+https://github.com/YuSugihara/MutMap.git
+```
+
+### Dependencies
+| Component | Requirement | Notes |
+|---|---|---|
+| Read aligner | [`minibwa`](https://github.com/lh3/minibwa) | Default (FASTQ inputs); `bwa` and `bwa-mem2` via `--aligner` |
+| Alignment / Variant calling | SAMtools, BCFtools, Tabix (`htslib`) | Required for full pipeline |
+| Read trimming | [`fastp`](https://github.com/OpenGene/fastp) | Default for FASTQ inputs; skip with `--no-trim` |
+| Variant annotation | Built-in (`-g / --gff`) | Pure Python GFF3/GTF; legacy `-e / --snpEff` optional |
+| Python (>=3.9) | `matplotlib`, `numpy`, `pandas` | Installed automatically via `pyproject.toml` |
+
+> [!IMPORTANT]
+> **Java is no longer required in v3.0.0.** Read trimming switched from Trimmomatic to **`fastp`**. If you specifically require Trimmomatic, please use **MutMap `v2.4.1` or earlier** (also preserved on the `v2` branch).
+
+---
 
 ## Usage
 
-If your reference genome contains more than 50 contigs, only the 50 longest contigs will be plotted.
+- In standard MutMap mode (`-c`), you may use a reference genome from a line other than the wild-type cultivar; cultivar polarization (both `0/0` and `1/1`) is handled automatically from VCF genotypes (`CULTIVAR_GT` is shown in `candidate_variants.tsv`).
+- In **MutMap+ (`--wt-bulk`)** mode, use a reference genome close to the wild-type line when possible (sites with ALT allele frequency `>= 0.9` in both bulks are filtered as `fixed_alt` background divergence).
+- **`auto` parameter tuning (default)**: `-d / --min-depth`, `-D / --max-depth`, `-w / --window`, `-s / --step`, `--min-contig-len`, and `fastp -l` default to `auto` and scale from sample depth, chromosome length, variant density, and read length; resolved parameters and reasons are recorded in `summary.json` and `qc/qc_summary.tsv` (pass `--no-auto-params` to force classic fixed defaults `-d 8 -D 250 -w 2000 -s 100 --min-contig-len 0`, with out-of-band QC warnings).
+- FASTQ inputs are trimmed with `fastp` by default (`--no-trim` skips trimming; `--null-method` defaults to `exact`, with legacy simulation via `--null-method sim`).
+- Small contigs excluded by `--min-contig-len` are grouped cleanly into the `Other (N)` summary bin on the Manhattan plot while remaining in all TSV tables.
 
-```
-mutmap -h
+<details>
+<summary>All CLI options (<code>mutmap -h</code>)</summary>
 
-usage: mutmap -r <FASTA> -c <BAM|FASTQ> -b <BAM|FASTQ>
-              -n <INT> -o <OUT_DIR> [-T] [-e <DATABASE>]
-
-MutMap version 2.4.1
-
+```text
 options:
-  -h, --help         show this help message and exit
-  -r , --ref         Reference FASTA file.
-  -c , --cultivar    FASTQ or BAM file of cultivar. If specifying
-                     FASTQ, separate paired-end files with a comma,
-                     e.g., -c fastq1,fastq2. This option can be
-                     used multiple times.
-  -b , --bulk        FASTQ or BAM file of mutant bulk. If specifying
-                     FASTQ, separate paired-end files with a comma,
-                     e.g., -b fastq1,fastq2. This option can be
-                     used multiple times.
-  -n , --N-bulk      Number of individuals in the mutant bulk.
-  -o , --out         Output directory. The specified directory must not
-                     already exist.
-  -t , --threads     Number of threads. If a value less than 1 is specified,
-                     MutMap will use the maximum available threads. [2]
-  -w , --window      Window size in kilobases (kb). [2000]
-  -s , --step        Step size in kilobases (kb). [100]
-  -D , --max-depth   Maximum depth of variants to be used. This cutoff
-                     applies to both the cultivar and the bulk. [250]
-  -d , --min-depth   Minimum depth of variants to be used. This cutoff
-                     applies to both the cultivar and the bulk. [8]
-  -N , --N-rep       Number of replicates for simulations to generate
-                     null distribution. [5000]
-  -T, --trim         Trim FASTQ files using Trimmomatic.
-  -a , --adapter     FASTA file containing adapter sequences. This option
-                     is used when "-T" is specified for trimming.
-  --trim-params      Parameters for Trimmomatic. Input parameters
-                     must be comma-separated in the following order:
-                     Phred score, ILLUMINACLIP, LEADING, TRAILING,
-                      SLIDINGWINDOW, MINLEN. To remove Illumina adapters,
-                     specify the adapter FASTA file with "--adapter".
-                     If not specified, adapter trimming will be skipped.
-                     [33,<ADAPTER_FASTA>:2:30:10,20,20,4:15,75]
-  -e , --snpEff      Predict causal variants using SnpEff. Check
-                     available databases in SnpEff.
-  --line-colors      Colors for threshold lines in plots. Specify a
-                     comma-separated list in the order of SNP-index,
-                     p95, and p99. ["#D55D00,#009E72,#FDB003"]
-  --dot-color        Color of the dots in plots. ["#B3B8DD"]
-  --mem              Maximum memory per thread when sorting BAM files;
-                     suffixes K/M/G are recognized. [1G]
-  -q , --min-MQ      Minimum mapping quality for mpileup. [40]
-  -Q , --min-BQ      Minimum base quality for mpileup. [18]
-  -C , --adjust-MQ   Adjust the mapping quality for mpileup. The default
-                     setting is optimized for BWA. [50]
-  -v, --version      show program's version number and exit
+  -r , --ref            Reference FASTA file. (required)
+  -c , --cultivar       Cultivar BAM or comma-separated R1,R2 FASTQs (repeatable; omit in MutMap+ mode).
+  --wt-bulk             Wild-type F2 bulk BAM or R1,R2 FASTQs (enables MutMap+ mode).
+  -b , --bulk           Mutant bulk BAM or comma-separated R1,R2 FASTQs (repeatable). (required)
+  -n , --N-bulk         Number of individuals in the mutant bulk. (required)
+  --N-wt-bulk           Number of individuals in the WT bulk (MutMap+ mode; defaults to --N-bulk).
+  -o , --out            Output directory (must not exist unless --resume is set). (required)
+  --resume              Resume into an existing output directory, skipping completed steps.
+  -t , --threads        Number of threads (<1 uses all CPUs). [2]
+  -w , --window         Sliding-window size (kb) or "auto". [auto]
+  -s , --step           Sliding-window step size (kb) or "auto". [auto]
+  -D , --max-depth      Maximum depth per sample or "auto". [auto]
+  -d , --min-depth      Minimum depth per sample or "auto". [auto]
+  --null-method         Null threshold method: "exact" (analytical PMF, default) or "sim" (Monte Carlo simulation). [exact]
+  -N , --N-rep          Monte Carlo replicates (used with --null-method sim). [5000]
+  -m , --min-SNPindex   Minimum SNP-index cutoff [0, 1). [0.3]
+  -S , --strand-bias    Strand bias cutoff (0 disables). [7]
+  --seed                Random seed for reproducible Monte Carlo simulations (--null-method sim). [42]
+  --no-auto-params      Disable automatic parameter tuning; use classic fixed defaults (-d 8 -D 250 -w 2000 -s 100 --min-contig-len 0).
+  -T, --trim            Trim paired-end FASTQs using fastp (enabled by default for FASTQ inputs).
+  --no-trim             Skip fastp read trimming for FASTQ inputs.
+  -a , --adapter        Adapter FASTA for fastp (--adapter_fasta).
+  --trim-params         Custom fastp arguments (replaces auto-scaled "-l" and default: "-q 20 -l 50 --cut_front --cut_tail --cut_window_size 4 --cut_mean_quality 15").
+  --mem                 Memory per thread for samtools sort. [1G]
+  -q , --min-MQ         Minimum mapping quality. [40]
+  -Q , --min-BQ         Minimum base quality. [18]
+  -C , --adjust-MQ      Mapping quality adjustment (-C). [50]
+  --aligner             Read aligner (minibwa, bwa, bwa-mem2). [minibwa]
+  --minibwa-low-mem     Use low-memory BWT indexing (minibwa index -l).
+  --skip-indels         Skip INDEL calling in bcftools mpileup (-I).
+  -g , --gff            Built-in GFF3/GTF annotation (no Java/SnpEff required).
+  -e , --snpEff         Optional legacy SnpEff database name (writes *.snpEff.vcf).
+  --chroms              Comma-separated contig names to include in plots.
+  --max-contigs         Maximum contigs to display in plots. [50]
+  --min-contig-len      Minimum contig length (bp) for plotting or "auto". [auto]
+  --dpi                 Raster DPI for output plots (clamped automatically for huge figures). [150]
+  --line-colors         Colors for SNP-index,p95,p99 lines. ["#D55E00,#009E73,#0072B2"]
+  --dot-color           Color for SNP-index dots. ["#7C9BB8"]
+  --fig-width           Subplot width in inches. [6.1]
+  --fig-height          Subplot height in inches. [2.7]
+  --white-space         Vertical spacing between subplots. [0.9]
+  -f , --format         Output image format (png/pdf/svg/...). [png]
+  --igv                 Write IGV track files (.igv).
+  --indel               Include INDELs in sliding windows and plots.
+  -v, --version         show program's version number and exit
 ```
 
-MutMap can be run from FASTQ (without or with trimming) and BAM. If you want to run MutMap from VCF, please use MutPlot (example 5). Once you run MutMap, MutMap automatically completes the subprocesses.
+</details>
 
-+ [Example 1 : run MutMap from FASTQ without trimming](#example-1--run-mutmap-from-fastq-without-trimming)
-+ [Example 2 : run MutMap from FASTQ with trimming](#example-2--run-mutmap-from-fastq-with-trimming)
-+ [Example 3 : run MutMap from BAM](#example-3--run-mutmap-from-bam)
-+ [Example 4 : run MutMap from multiple FASTQs and BAMs](#example-4--run-mutmap-from-multiple-fastqs-and-bams)
-+ [Example 5 : run MutPlot from VCF](#example-5--run-mutplot-from-vcf)
+### Common Workflows
 
-
-
-### Example 1 : run MutMap from FASTQ without trimming
-```
+#### 1. From paired-end FASTQs (automatic `fastp` trimming, `auto` parameters, and GFF3 annotation)
+```bash
 mutmap -r reference.fasta \
        -c cultivar.1.fastq.gz,cultivar.2.fastq.gz \
        -b bulk.1.fastq.gz,bulk.2.fastq.gz \
-       -n 20 \
-       -o example_dir
+       -n 20 -g genes.gff3 -t 8 -o example_dir
 ```
 
-`-r` : reference fasta
-
-`-c` : FASTQs of cultivar. Please input paired-end reads separated by a comma. FASTQ files can be gzipped.
-
-`-b` : FASTQs of bulk. Please input paired-end reads separated by a comma. FASTQ files can be gzipped.
-
-`-n` : number of individuals in mutant bulk.
-
-`-o` : name of output directory. The specified directory should not already exist.
-
-### Example 2 : run MutMap from FASTQ with trimming
-```
-mutmap -r reference.fasta \
-       -c cultivar.1.fastq.gz,cultivar.2.fastq.gz \
-       -b bulk.1.fastq.gz,bulk.2.fastq.gz \
-       -n 20 \
-       -o example_dir \
-       -T \
-       -a adapter.fasta
-```
-
-`-r` : reference fasta
-
-`-c` : FASTQs of cultivar. Please input paired-end reads separated by a comma. FASTQ files can be gzipped.
-
-`-b` : FASTQs of mutant bulk. Please input paired-end reads separated by a comma. FASTQ files can be gzipped.
-
-`-n` : number of individuals in mutant bulk.
-
-`-o` : name of output directory. The specified directory should not already exist.
-
-`-T` : trim your reads by trimmomatic.
-
-`-a` : FASTA of adapter sequences for trimmomatic.
-
-If you are using TrueSeq3, you can find the adapter sequences in the [Github page of Trimmomatic](https://github.com/usadellab/Trimmomatic/blob/main/adapters/TruSeq3-PE-2.fa). [This thread](https://github.com/usadellab/Trimmomatic/issues/20) is also helpful to preprare the adapter file.
-
-### Example 3 : run MutMap from BAM
-```
+#### 2. From pre-aligned BAMs (or mixing multiple FASTQs and BAMs)
+```bash
 mutmap -r reference.fasta \
        -c cultivar.bam \
-       -b bulk.bam \
-       -n 20 \
-       -o example_dir
+       -b bulk_lane1.1.fastq.gz,bulk_lane1.2.fastq.gz -b bulk_lane2.bam \
+       -n 20 -o example_dir
 ```
 
-`-r` : reference fasta
-
-`-c` : BAM of cultivar.
-
-`-b` : BAM of mutant bulk.
-
-`-n` : number of individuals in mutant bulk.
-
-`-o` : name of output directory. The specified directory should not already exist.
-
-### Example 4 : run MutMap from multiple FASTQs and BAMs
-```
+#### 3. MutMap+ two-bulk mode (`--wt-bulk`)
+```bash
 mutmap -r reference.fasta \
-       -c cultivar_1.1.fastq.gz,cultivar_1.2.fastq.gz \
-       -c cultivar_1.bam \
-       -b bulk_1.1.fastq.gz,bulk_1.2.fastq.gz \
-       -b bulk_2.bam \
-       -b bulk_3.bam \
-       -n 20 \
-       -o example_dir
+       --wt-bulk wt_bulk.1.fastq.gz,wt_bulk.2.fastq.gz \
+       -b mutant_bulk.1.fastq.gz,mutant_bulk.2.fastq.gz \
+       --N-wt-bulk 20 -n 20 -o example_mutmap_plus
 ```
 
-MutMap automatically merges multiple FASTQ and BAM files. Of course, you can merge FASTQ or BAM files using `cat` or `samtools merge` before inputting them into MutMap. If you specify `-c` multiple times, please make sure that those files include only one individual. On the other hand, `-b` can include more than one individual because they are bulked samples. MutMap automatically classifies FASTQ and BAM files based on whether comma exists or not.
-
-### Example 5 : run MutPlot from VCF
+#### 4. Re-plot or annotate directly from an existing VCF (`mutplot`)
+```bash
+mutplot -v example_dir/vcf/mutmap.vcf.gz \
+        -r reference.fasta -g genes.gff3 \
+        -n 20 -o replot_dir
 ```
-usage: mutplot -v <VCF> -o <OUT_DIR> -n <INT> [-w <INT>] [-s <INT>]
-               [-D <INT>] [-d <INT>] [-N <INT>] [-m <FLOAT>]
-               [-S <INT>] [-e <DATABASE>] [--igv] [--indel]
+(`-r / --ref` is only required in `mutplot` when `-g / --gff` is passed.)
 
-MutPlot version 2.4.1
+#### 5. Python Library API
+```python
+from mutmap import PlotConfig, run_plot_pipeline
 
-options:
-  -h, --help            show this help message and exit
-  -v , --vcf            VCF file which contains cultivar and mutant bulk.
-                        in this order. This VCF file must have AD field.
-  -o , --out            Output directory. The specified directory can already
-                        exist.
-  -n , --N-bulk         Number of individuals in the mutant bulk.
-  -w , --window         Window size in kilobases (kb). [2000]
-  -s , --step           Step size in kilobases (kb). [100]
-  -D , --max-depth      Maximum depth of variants to be used. This cutoff
-                        applies to both the cultivar and the bulk. [250]
-  -d , --min-depth      Minimum depth of variants to be used. This cutoff
-                        applies to both the cultivar and the bulk. [8]
-  -N , --N-rep          Number of replicates for simulations to generate
-                        null distribution. [5000]
-  -m , --min-SNPindex   Cutoff of minimum SNP-index for clear results. [0.3]
-  -S , --strand-bias    Filter out spurious homozygous genotypes in the cultivar
-                        based on strand bias. If ADF (or ADR) is higher than
-                        this cutoff when ADR (or ADF) is 0, that SNP will be
-                        filtered out. If you want to disable this filtering,
-                        set this cutoff to 0. [7]
-  -e , --snpEff         Predict causal variants using SnpEff. Check
-                        available databases in SnpEff.
-  --igv                 Output IGV format file to check results on IGV.
-  --indel               Plot SNP-index with INDEL.
-  --line-colors         Colors for threshold lines in plots. Specify a
-                        comma-separated list in the order of SNP-index,
-                        p95, and p99. ["#D55D00,#009E72,#FDB003"]
-  --dot-color           Color of the dots in plots. ["#B3B8DD"]
-  --fig-width           Width allocated in chromosome figure. [7.5]
-  --fig-height          Height allocated in chromosome figure. [4.0]
-  --white-space         White space between figures. (This option
-                        only affects vertical direction.) [0.6]
-  -f , --format         Specify the format of an output image.
-                        eps/jpeg/jpg/pdf/pgf/png/rgba/svg/svgz/tif/tiff
-  --version             show program's version number and exit
-```
-MutPlot is included in MutMap. MutMap runs MutPlot after making the VCF. Then, MutPlot will work with default parameters. If you want to change some parameters, you can use VCF inside of `(OUT_DIR/30_vcf/mutmap.vcf.gz)` to retry plotting process like below.
-
-```
-mutplot -v OUT_DIR/30_vcf/mutmap.vcf.gz \
-        -o ANOTHER_DIR_NAME \
-        -n 20 \
-        -w 2000 \
-        -s 100
+summary = run_plot_pipeline(PlotConfig(
+    vcf="example_dir/vcf/mutmap.vcf.gz",
+    out="replot_dir",
+    ref="reference.fasta",
+    gff="genes.gff3",
+    n_bulk=20,
+    seed=42,
+))
+print(summary["candidate_regions"])
 ```
 
-#### Use MutPlot for a VCF which was made by yourself
-In this case:
-1. Ensure that your VCF includes the AD format.
-2. Ensure that your VCF includes two columns of cultivar and mutant bulk in this order.
-
-If you encounter an error, please try running MutMap from FASTQ or BAM before reporting it in the issues.
+---
 
 ## Outputs
-Inside of `OUT_DIR` is like below.
+
+Inside `OUT_DIR` (identical result structure for both `mutmap` and `mutplot`):
+```text
+├── plots/
+│   ├── snp_index.png                   # Per-chromosome SNP-index plots (delta_snp_index.png in MutMap+)
+│   └── snp_index_manhattan.png         # Genome-wide Manhattan plot (delta_snp_index_manhattan.png in MutMap+)
+├── candidates/
+│   ├── candidate_regions.tsv           # Merged p95/p99 candidate intervals
+│   └── candidate_variants.tsv          # Ranked variants with REF/ALT, CULTIVAR_GT & gene impact
+├── tables/
+│   ├── snp_index.tsv                   # Filtered variants & p95/p99 null thresholds
+│   ├── sliding_window.tsv              # Smoothed window averages & thresholds
+│   └── filter_summary.tsv              # Variant counts and discard reasons
+├── qc/
+│   ├── qc_summary.tsv                  # Flat FASTQ/BAM/VCF/window/parameter QC summary
+│   ├── qc_metrics.json                 # Detailed QC metrics & parameter diagnostics
+│   └── fastp/                          # (mutmap with FASTQ inputs) per-sample HTML/JSON reports
+├── vcf/
+│   ├── mutmap.vcf.gz (.tbi)            # Raw biallelic VCF
+│   └── mutmap.annotated.vcf.gz         # When -g/--gff is used (-e writes mutmap.snpEff.vcf)
+├── bam/                                # (mutmap full pipeline) cultivar/wt_bulk/bulk.bam (.bai)
+├── ref/                                # (mutmap full pipeline) reference FASTA & indexes
+├── fastq/                              # (mutmap with FASTQ inputs) fastp-trimmed FASTQs
+├── logs/                               # minibwa.log, samtools.log, bcftools.log, tabix.log, fastp.log
+├── report.html                         # Standalone offline interactive SNPindexViewer report (skip with --no-html-report)
+└── summary.json                        # Machine-readable parameters, QC & results
 ```
-|-- 10_ref
-|   |-- reference.fasta
-|   |-- reference.fasta.amb
-|   |-- reference.fasta.ann
-|   |-- reference.fasta.bwt
-|   |-- reference.fasta.fai
-|   |-- reference.fasta.pac
-|   `-- reference.fasta.sa
-|-- 20_bam
-|   |-- bulk.bam
-|   |-- bulk.bam.bai
-|   |-- cultivar.bam
-|   `-- cultivar.bam.bai
-|-- 30_vcf
-|   |-- mutmap.vcf.gz
-|   `-- mutmap.vcf.gz.tbi
-|-- 40_mutmap
-|   |-- snp_index.tsv
-│   ├── snp_index.p95.tsv
-│   ├── snp_index.p99.tsv
-|   |-- sliding_window.tsv
-│   ├── sliding_window.p95.tsv
-│   ├── sliding_window.p99.tsv
-|   `-- mutmap_plot.png
-`-- log
-    |-- alignment.log
-    |-- bcftools.log
-    |-- bwa.log
-    |-- samtools.log
-    `-- tabix.log
-```
-- If you run MutMap with trimming, you will get the directory of `00_fastq` which includes FASTQs after trimming.
-- You can check the results in `40_mutmap`.
-  + `snp_index.tsv` : columns in this order.
-    - **CHROM** : chromosome name
-    - **POSI** : position in chromosome
-    - **VARIANT** : SNP or INDEL
-    - **DEPTH** : depth of bulk
-    - **p99** : 99% confidence interval of simulated SNP-index
-    - **p95** : 95% confidence interval of simulated SNP-index
-    - **SNP-index** : real SNP-index
-  + `sliding_window.tsv` : columns in this order.
-    - **CHROM** : chromosome name
-    - **POSI** : central position of window
-    - **MEAN p99** : mean of p99
-    - **MEAN p95** : mean of p95
-    - **MEAN SNP-index** : mean SNP-index
-  + `snp_index.p95.tsv` and `snp_index.p99.tsv` contain only the SNPs that exceed the respective thresholds (95% or 99%). Similarly, `sliding_window.p95.tsv` and `sliding_window.p99.tsv` contain only the windows that exceed the respective thresholds.
-  + `mutmap_plot.png` : resulting plot (like below)
-    - **<span style="color: blue; ">BLUE dot</span>** : variant
-    - **<span style="color: red; ">RED line</span>** : mean SNP-index
-    - **<span style="color: orange; ">ORANGE line</span>** : mean p99
-    - **<span style="color: green; ">GREEN line</span>** : mean p95
-  + If you run MutMap with SnpEff, the following additional outputs will be generated:
-    - **mutmap.snpEff.vcf**: The updated VCF file after annotation by SnpEff, located in the `40_mutmap` directory.
-    - **snp_index.tsv**: This file will contain a new column, **impact**, which includes the mutation impact information predicted by SnpEff.
-    - When plotting the results, variants classified as **MODERATE** by SnpEff are marked with a `+` symbol, while variants classified as **HIGH** are marked with an `x` symbol in the plot.
 
+<img src="images/4_manhattan.png" width="760" alt="MutMap Manhattan plot example">
 
+---
 
-<img src="https://github.com/YuSugihara/MutMap/blob/master/images/2_result.png" width=600>
+## Interactive Viewer
+Every `mutmap` / `mutplot` run automatically creates a self-contained offline **`OUT_DIR/report.html`** — open it directly in any browser without internet access or GitHub Pages to filter `HIGH`/`MODERATE` candidate causal mutations, zoom into linkage intervals with aligned gene/exon tracks, inspect QC diagnostics, and export PNG/SVG figures (pass `--no-html-report` to skip):
 
-## Additional Resources
+[![MutMap interactive demo in SNPindexViewer](https://raw.githubusercontent.com/YuSugihara/SNPindexViewer/main/assets/demo_mutmap.gif?v=1db31a7)](https://yusugihara.github.io/SNPindexViewer/)
 
-### MutMap commands breakdown
-
-For a detailed breakdown of the commands used in MutMap, including explanations of each step, parameters, and best practices for troubleshooting, please refer to the [MutMap Commands Breakdown](docs/01_MutMap_Commands_Breakdown.md) document.
-
-### Build a custom SnpEff database
-If you are working with a non-model organism or your own reference genome, you may need to build a custom SnpEff database. For detailed instructions on how to build a custom SnpEff database, please refer to the [Build a Custom SnpEff Database](docs/02_Guide_to_Build_SnpEff_DB.md) document.
-
-## Frequently Asked Questions
-
-### Choosing the reference genome  
-You can use a line that was not involved in the cross as the reference genome. In the version of MutMap published by [Abe et al., 2012](https://www.nature.com/articles/nbt.2095), the reference fasta was rebuilt using the wild-type cultivar’s reads to create a consensus sequence. However, starting from version 2, that step has been omitted. Instead, the VCF file is used to determine which mutations are derived from the wild-type cultivar and which are from the mutant.
-
-### When there are many contigs  
-The current setting has been updated to pick the top 50 contigs based on length, so only these contigs will be displayed in the plot. However, the table contains SNP-index information for all contigs, allowing you to confirm significant SNPs even for contigs not shown in the plot. You can also generate plots for these SNPs independently if needed. Since contigs smaller than the sliding window size often produce less reliable results, excluding them from the analysis should not be an issue.
-
-### How to filter for higher-confidence SNPs  
-If the phenotype is clear and the sequence data is clean, the default settings should already show some results. If you want to focus on higher-confidence SNPs, you can sequence both parents and retain only the SNPs that are clearly 0/0 in one parent and 1/1 in the other in the VCF file, which should produce cleaner results. However, in MutMap, keep in mind that you cannot input the mutant parent's sequence—only the sequence of the original cultivar can be used as input. [The linked page](https://github.com/YuSugihara/MutMap/blob/master/docs/01_MutMap_Commands_Breakdown.md) explains default MutMap commands, which involve only one parent in the workflow, but it may still be helpful as a reference when creating VCFs that include both parents.
-
-### About multiple testing correction  
-This function has been deprecated since v2.3.5. We highly recommend running MutMap without this function. However, if you would like to use this function, you can use it with versions of MutMap older than v2.3.5.
-
-### Troubleshooting common errors
-- If MutPlot reports that no variants passed filters, relax one or more filters and retry:
-  - `-d/--min-depth`
-  - `-D/--max-depth`
-  - `-m/--min-SNPindex`
-  - `-S/--strand-bias`
-- If you specify colors manually, `--line-colors` must contain exactly 3 comma-separated values in this order:
-  - SNP-index, p95, p99
-- If MutMap stops before running commands, check whether required external tools are installed and in your `PATH`:
-  - `bwa`, `samtools`, `bcftools`, `tabix` (plus `trimmomatic` when `-T`, and `snpEff` when `-e`)
-- If plotting fails because of crowded panels or clipped labels, increase `--fig-width` / `--fig-height` and rerun `mutplot` using `OUT_DIR/30_vcf/mutmap.vcf.gz`.
+You can also inspect any existing `OUT_DIR` (or `tables/` + `candidates/` + `qc/` + optional GFF3/GTF or annotated VCF) directly on the web with zero server uploads via GitHub Pages or the standalone viewer repository:
+- GitHub Pages web app: **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**
+- Source & local CLI (`snpindex-viewer OUT_DIR`): **[YuSugihara/SNPindexViewer](https://github.com/YuSugihara/SNPindexViewer)**

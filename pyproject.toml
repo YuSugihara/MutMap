@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mutmap"
+dynamic = ["version"]
+description = "MutMap: bulked segregant analysis pipeline for identifying causal mutations"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.9"
+authors = [
+    { name = "Yu Sugihara", email = "sugihara.yu.85s@kyoto-u.jp" }
+]
+dependencies = [
+    "matplotlib",
+    "numpy",
+    "pandas",
+]
+
+[project.scripts]
+mutmap = "mutmap.cli:main_mutmap"
+mutplot = "mutmap.cli:main_mutplot"
+
+[project.urls]
+Homepage = "https://github.com/YuSugihara/MutMap"
+Viewer = "https://yusugihara.github.io/SNPindexViewer/"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["mutmap*"]
+
+[tool.setuptools.package-data]
+mutmap = [
+    "_viewer/static/index.html",
+    "_viewer/static/favicon.svg",
+    "_viewer/static/css/*",
+    "_viewer/static/js/*",
+    "_viewer/static/vendor/*",
+]
+
+[tool.setuptools.dynamic]
+version = { attr = "mutmap.__version__" }
