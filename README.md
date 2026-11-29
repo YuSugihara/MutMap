@@ -48,10 +48,10 @@ mutmap -r reference.fasta \
        -n 20 -g genes.gff3 -t 8 -o results_mutmap
 ```
 
-Open the auto-generated self-contained offline **`results_mutmap/report.html`** directly in any browser (zero installation/internet required; pass `--no-html-report` to skip), or drop `results_mutmap` onto **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**. To verify your installation quickly on the bundled lightweight multi-chromosome test dataset (`test/`):
+Open the auto-generated self-contained offline **`results_mutmap/report.html`** directly in any browser (zero installation/internet required; pass `--no-html-report` to skip), or drop `results_mutmap` onto **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**. To verify your installation quickly on the bundled lightweight multi-chromosome example dataset (`example/`):
 
 ```bash
-bash test/mutmap.sh
+bash example/mutmap.sh
 ```
 
 ---
