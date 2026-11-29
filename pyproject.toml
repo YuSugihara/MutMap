@@ -26,8 +26,20 @@ mutplot = "mutmap.cli:main_mutplot"
 Homepage = "https://github.com/YuSugihara/MutMap"
 Viewer = "https://yusugihara.github.io/SNPindexViewer/"
 
+[tool.setuptools]
+include-package-data = true
+
 [tool.setuptools.packages.find]
 include = ["mutmap*"]
+
+[tool.setuptools.package-data]
+mutmap = [
+    "_viewer/static/index.html",
+    "_viewer/static/favicon.svg",
+    "_viewer/static/css/*",
+    "_viewer/static/js/*",
+    "_viewer/static/vendor/*",
+]
 
 [tool.setuptools.dynamic]
 version = { attr = "mutmap.__version__" }
