@@ -109,7 +109,7 @@ def compute_sliding_windows(out_dir, window_kb=2000, step_kb=100, include_indel=
 
 def detect_candidate_regions(
     out_dir, snp_df, win_df, window_kb, contig_lengths=None,
-    include_indel=False, min_window_variants=None,
+    include_indel=False, min_window_variants=None, mutmap_plus=False,
 ):
     """Merge contiguous p95-exceeding windows into candidate regions and write candidate_regions.tsv."""
     win_bp = max(1000, int(window_kb) * 1000)
@@ -128,11 +128,12 @@ def detect_candidate_regions(
         eff_min_vars = 3 if (used_snp_df is not None and len(used_snp_df) >= 20) else 1
 
     snp_by_chr = dict(tuple(used_snp_df.groupby('CHROM', sort=False))) if (used_snp_df is not None and not used_snp_df.empty) else {}
+    all_by_chr = dict(tuple(snp_df.groupby('CHROM', sort=False))) if (snp_df is not None and not snp_df.empty) else {}
     pos_by_chr = (
         {str(k): np.sort(g['POSI'].to_numpy(dtype=np.int64)) for k, g in used_snp_df.groupby('CHROM', sort=False)}
         if (used_snp_df is not None and not used_snp_df.empty) else {}
     )
-    max_snp_pos = used_snp_df.groupby('CHROM', sort=False)['POSI'].max().to_dict() if (used_snp_df is not None and not used_snp_df.empty) else {}
+    max_snp_pos = snp_df.groupby('CHROM', sort=False)['POSI'].max().to_dict() if (snp_df is not None and not snp_df.empty) else {}
 
     for chr_name, chr_win in win_df.groupby('CHROM', sort=False):
         chr_limit = (contig_lengths or {}).get(chr_name) or max_snp_pos.get(chr_name)
@@ -159,10 +160,11 @@ def detect_candidate_regions(
                 )
             else:
                 n_in_win = 0
-            abs_val = abs(val)
-            passes_sig = (n_in_win >= eff_min_vars) and (abs_val > abs(p95) + 1e-12)
+            # Positive-only peak calling for both MutMap and MutMap+ (mut_bulk > wt_bulk).
+            metric_val = val
+            passes_sig = (n_in_win >= eff_min_vars) and (metric_val > abs(p95) + 1e-12)
             if passes_sig:
-                is_p99 = abs_val > abs(p99) + 1e-12
+                is_p99 = metric_val > abs(p99) + 1e-12
                 if cur is None and regions and regions[-1]['CHROM'] == chr_name and w_start <= regions[-1]['END']:
                     cur = regions.pop()
                 if cur is None or w_start > cur['END']:
@@ -174,15 +176,15 @@ def detect_candidate_regions(
                         'END': w_end,
                         'PEAK_POS': pos,
                         'PEAK_SNPINDEX': val,
-                        '_peak_abs': abs_val,
+                        '_peak_val': metric_val,
                         'PEAK_P95': p95,
                         'PEAK_P99': p99,
                         'SIGNIFICANCE': 'p99' if is_p99 else 'p95',
                     }
                 else:
                     cur['END'] = max(cur['END'], w_end)
-                    if abs_val > cur['_peak_abs']:
-                        cur['_peak_abs'] = abs_val
+                    if metric_val > cur['_peak_val']:
+                        cur['_peak_val'] = metric_val
                         cur['PEAK_POS'] = pos
                         cur['PEAK_SNPINDEX'] = val
                         cur['PEAK_P95'] = p95
@@ -196,26 +198,26 @@ def detect_candidate_regions(
             regions.append(cur)
 
         chr_snps = snp_by_chr.get(chr_name)
+        chr_all = all_by_chr.get(chr_name)
         for reg in regions:
             if reg['CHROM'] != chr_name or '_counted' in reg:
                 continue
             if chr_snps is not None and not chr_snps.empty:
                 sub = chr_snps[(chr_snps['POSI'] >= reg['START']) & (chr_snps['POSI'] <= reg['END'])]
-                abs_d = sub['SNPindex'].abs()
-                reg['N_P95_SNPS'] = int((abs_d > sub['p95'].abs() + 1e-12).sum())
-                reg['N_P99_SNPS'] = int((abs_d > sub['p99'].abs() + 1e-12).sum())
-                if 'impact' in sub.columns:
-                    reg['N_HIGH_MOD'] = int(sub['impact'].isin(['HIGH', 'MODERATE']).sum())
-                else:
-                    reg['N_HIGH_MOD'] = 0
+                reg['N_P95_SNPS'] = int((sub['SNPindex'] > sub['p95'].abs() + 1e-12).sum())
+                reg['N_P99_SNPS'] = int((sub['SNPindex'] > sub['p99'].abs() + 1e-12).sum())
             else:
                 reg['N_P95_SNPS'] = 0
                 reg['N_P99_SNPS'] = 0
+            if chr_all is not None and not chr_all.empty and 'impact' in chr_all.columns:
+                all_sub = chr_all[(chr_all['POSI'] >= reg['START']) & (chr_all['POSI'] <= reg['END'])]
+                reg['N_HIGH_MOD'] = int(all_sub['impact'].isin(['HIGH', 'MODERATE']).sum())
+            else:
                 reg['N_HIGH_MOD'] = 0
             reg['SPAN_KB'] = round((reg['END'] - reg['START'] + 1) / 1000.0, 1)
             reg['_counted'] = True
 
-    regions.sort(key=lambda r: (0 if r['SIGNIFICANCE'] == 'p99' else 1, -r['_peak_abs']))
+    regions.sort(key=lambda r: (0 if r['SIGNIFICANCE'] == 'p99' else 1, -r['_peak_val']))
 
     cols = [
         'CHROM', 'START', 'END', 'SPAN_KB', 'PEAK_POS',
@@ -284,7 +286,7 @@ def _extract_vcf_annotations(vcf_path, target_keys):
 
 def write_candidate_variants(out_dir, snp_df, vcf_path, has_annotation=False, mutmap_plus=False):
     """Write prioritized p95-exceeding candidate variants enriched with alleles & annotations."""
-    sig_df = snp_df[snp_df['SNPindex'].abs() > (snp_df['p95'].abs() + 1e-12)].copy()
+    sig_df = snp_df[snp_df['SNPindex'] > (snp_df['p95'].abs() + 1e-12)].copy()
     cols = [
         'CHROM', 'POSI', 'REF', 'ALT',
     ] + ([] if mutmap_plus else ['CULTIVAR_GT']) + [
@@ -311,7 +313,7 @@ def write_candidate_variants(out_dir, snp_df, vcf_path, has_annotation=False, mu
         idx_val = float(row['SNPindex'])
         p95 = float(row['p95'])
         p99 = float(row['p99'])
-        sig = 'p99' if abs(idx_val) > (abs(p99) + 1e-12) else 'p95'
+        sig = 'p99' if idx_val > (abs(p99) + 1e-12) else 'p95'
         row_dict = {
             'CHROM': chrom,
             'POSI': pos,
@@ -337,7 +339,7 @@ def write_candidate_variants(out_dir, snp_df, vcf_path, has_annotation=False, mu
         key=lambda r: (
             0 if r['SIGNIFICANCE'] == 'p99' else 1,
             IMPACT_ORDER.get(r['IMPACT'], 99),
-            -abs(r['SNPINDEX']),
+            -r['SNPINDEX'],
         )
     )
     pd.DataFrame(rows, columns=cols).to_csv(out_path, sep='\t', index=False)

@@ -591,6 +591,7 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
     summary['candidate_regions'] = detect_candidate_regions(
         candidates_dir, snp_df, win_df, res_window,
         contig_lengths=contig_lengths, include_indel=cfg.indel,
+        mutmap_plus=cfg.mutmap_plus,
     )
     summary['top_candidates'] = write_candidate_variants(
         candidates_dir, snp_df, active_vcf, has_annotation=has_annotation, mutmap_plus=cfg.mutmap_plus

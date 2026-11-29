@@ -432,7 +432,11 @@ class TestMutMapV3(unittest.TestCase):
         dmin_lo, _, dmax_lo, _, _ = resolve_depth_bounds(
             'auto', 'auto', {'cultivar': {'median': 8, 'p99': 25}, 'bulk': {'median': 9, 'p99': 22}}
         )
-        self.assertEqual((dmin_lo, dmax_lo), (4, 50))
+        self.assertEqual((dmin_lo, dmax_lo), (5, 50))
+        dmin_vlo, _, _, _, _ = resolve_depth_bounds(
+            'auto', 'auto', {'cultivar': {'median': 4, 'p99': 15}, 'bulk': {'median': 6, 'p99': 18}}
+        )
+        self.assertEqual(dmin_vlo, 5)
 
         dmin_hi, _, dmax_hi, _, _ = resolve_depth_bounds(
             'auto', 'auto', {'cultivar': {'median': 180, 'p99': 260}, 'bulk': {'median': 200, 'p99': 280}}
@@ -668,12 +672,12 @@ class TestMutMapV3(unittest.TestCase):
 
             out_auto = os.path.join(tmp, 'auto')
             s_auto = run_plot_pipeline(PlotConfig(vcf=vcf, out=out_auto, n_rep=200))
-            self.assertEqual(s_auto['parameters_resolved']['min_depth'], 4)
+            self.assertEqual(s_auto['parameters_resolved']['min_depth'], 5)
             self.assertEqual(s_auto['parameters_resolved']['max_depth'], 50)
             self.assertEqual(s_auto['parameters_resolved']['min_contig_len'], 1_000_000)
             self.assertIn('mutplot', s_auto['reproducible_command'])
             with open(os.path.join(out_auto, 'qc', 'qc_summary.tsv')) as qfh:
-                self.assertIn('parameter\tresolved\tmin_depth\t4\t', qfh.read())
+                self.assertIn('parameter\tresolved\tmin_depth\t5\t', qfh.read())
 
             diag_manual = diagnose_parameters(
                 {
@@ -759,7 +763,9 @@ class TestMutMapV3(unittest.TestCase):
                 if a['CHROM'] == b['CHROM']:
                     self.assertTrue(b['START'] > a['END'] or a['START'] > b['END'], msg='Overlapping candidate regions')
             regs_ind = detect_candidate_regions(reg_dir, snp_df, win_df, window_kb=2000, contig_lengths={'chr1': 7_000_000, 'chr2': 2_000_000}, include_indel=True)
-            self.assertEqual(sum(r['N_HIGH_MOD'] for r in regs_snp), 6)
+            self.assertEqual(sum(r['N_P95_SNPS'] for r in regs_snp), 6)
+            self.assertEqual(sum(r['N_P95_SNPS'] for r in regs_ind), 7)
+            self.assertEqual(sum(r['N_HIGH_MOD'] for r in regs_snp), 7)
             self.assertEqual(sum(r['N_HIGH_MOD'] for r in regs_ind), 7)
 
             # M3: pure insertion stop_gained + HGVS on (+) and (-) strands + minus-strand disruptive
@@ -1069,6 +1075,57 @@ class TestMutMapV3(unittest.TestCase):
             self.assertIn('|UNSORTED1|', rob_ann.annotate_variant('chr1', 5, 'T', 'A'))
             self.assertIn('|thrL|', rob_ann.annotate_variant('chr1', 105, 'A', 'T'))
             self.assertIn('|AtGene|', rob_ann.annotate_variant('chr1', 152, 'A', 'T'))
+
+            # M3: >9 columns + dot-strand mRNA inheriting '-' from CDS + protein_coding_gene
+            ext_gff = os.path.join(tmpdir, 'ext.gff')
+            with open(ext_gff, 'w') as fh:
+                fh.write(
+                    'chr1\tsrc\tprotein_coding_gene\t1\t9\t.\t.\t.\tID=g_neg;Name=NEG1\textra_col\n'
+                    'chr1\tsrc\tmRNA\t1\t9\t.\t.\t.\tID=tx_neg;Parent=g_neg\ttrailing\n'
+                    'chr1\tsrc\tCDS\t1\t9\t.\t-\t0\tID=c_neg;Parent=tx_neg\n'
+                )
+            # 9-bp '-' CDS: 1..9 is ATGTTTTAA -> revcomp is TTAAAACAT (or verify non-intergenic missense/coding)
+            ext_ann = VariantAnnotator(rob_fa, ext_gff)
+            self.assertIn('|NEG1|', ext_ann.annotate_variant('chr1', 5, 'T', 'A'))
+            self.assertEqual(ext_ann.loaded_transcripts, 1)
+
+            # M2: zero-transcript GFF (space-delimited) logs warning and records 0 transcripts in stats
+            bad_gff = os.path.join(tmpdir, 'bad_spaces.gff')
+            bad_vcf_in = os.path.join(tmpdir, 'in_bad.vcf')
+            bad_vcf_out = os.path.join(tmpdir, 'out_bad.vcf')
+            with open(bad_gff, 'w') as fh:
+                fh.write('chr1 src gene 1 9 . + . ID=g1\n')
+            with open(bad_vcf_in, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ts1\ts2\nchr1\t5\t.\tT\tA\t50\t.\t.\tGT:AD\t0/0:10,0\t1/1:0,10\n')
+            stats_bad = {}
+            with mock.patch('sys.stderr') as mock_err:
+                VariantAnnotator(rob_fa, bad_gff).annotate_vcf(bad_vcf_in, bad_vcf_out, stats_out=stats_bad)
+            self.assertEqual(stats_bad['loaded_transcripts'], 0)
+            self.assertTrue(mock_err.write.called)
+
+            # M4 + M5: N_HIGH_MOD counts HIGH indels even when include_indel=False, and MutMap+ calls positive peaks only
+            from mutmap.window import detect_candidate_regions
+            snp_m = pd.DataFrame({
+                'CHROM': ['chr1', 'chr1', 'chr1', 'chr1', 'chr2', 'chr2', 'chr2'],
+                'POSI': [10000, 20000, 30000, 35000, 10000, 20000, 30000],
+                'variant': ['snp', 'snp', 'snp', 'indel', 'snp', 'snp', 'snp'],
+                'impact': ['MODIFIER', 'MODIFIER', 'MODIFIER', 'HIGH', 'HIGH', 'MODIFIER', 'MODIFIER'],
+                'depth': [20] * 7,
+                'p99': [0.55] * 7,
+                'p95': [0.40] * 7,
+                'SNPindex': [0.67, 0.70, 0.65, 0.72, -0.77, -0.75, -0.80],
+            })
+            win_m = pd.DataFrame({
+                'CHROM': ['chr1', 'chr2'],
+                'POSI': [25000, 25000],
+                'mean_p99': [0.55, 0.55],
+                'mean_p95': [0.40, 0.40],
+                'mean_SNPindex': [0.67, -0.77],
+            })
+            regs_m = detect_candidate_regions(tmpdir, snp_m, win_m, 100, include_indel=False, mutmap_plus=True)
+            self.assertEqual(len(regs_m), 1)
+            self.assertEqual(regs_m[0]['CHROM'], 'chr1')
+            self.assertEqual(regs_m[0]['N_HIGH_MOD'], 1)
 
 
 if __name__ == '__main__':

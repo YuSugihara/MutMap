@@ -239,8 +239,10 @@ def scan_vcf_depth_stats(vcf_path, mutmap_plus=False, max_samples=MAX_QC_SAMPLES
     gt_pos = ad_pos = None
     last_fmt = None
 
+    snp_s1, snp_s2 = [], []
     info_s1, info_s2 = [], []
     all_s1, all_s2 = [], []
+    seen_snp = 0
     seen_info = 0
     seen_all = 0
 
@@ -278,16 +280,26 @@ def scan_vcf_depth_stats(vcf_path, mutmap_plus=False, max_samples=MAX_QC_SAMPLES
                 )
                 if rec['type'] == 'keep' and s1_dp is not None:
                     seen_info += 1
+                    b_dp = rec['bulk_ref_AD'] + rec['bulk_alt_AD']
                     _append_qc_cap(info_s1, s1_dp, seen_info)
-                    _append_qc_cap(info_s2, rec['bulk_ref_AD'] + rec['bulk_alt_AD'], seen_info)
+                    _append_qc_cap(info_s2, b_dp, seen_info)
+                    if len(cols[3]) == 1 and len(cols[4]) == 1:
+                        seen_snp += 1
+                        _append_qc_cap(snp_s1, s1_dp, seen_snp)
+                        _append_qc_cap(snp_s2, b_dp, seen_snp)
     except OSError:
         return {}
 
-    use_info = seen_info >= 20
+    if seen_snp >= 20:
+        s1_vals, s2_vals = snp_s1, snp_s2
+    elif seen_info >= 20:
+        s1_vals, s2_vals = info_s1, info_s2
+    else:
+        s1_vals, s2_vals = all_s1, all_s2
     s1_key = 'wt_bulk' if mutmap_plus else 'cultivar'
     out = {
-        s1_key: _summarize_vals(info_s1 if use_info else all_s1),
-        'bulk': _summarize_vals(info_s2 if use_info else all_s2),
+        s1_key: _summarize_vals(s1_vals),
+        'bulk': _summarize_vals(s2_vals),
     }
     return {k: v for k, v in out.items() if v}
 
@@ -309,7 +321,8 @@ def resolve_depth_bounds(requested_min, requested_max, depth_stats, no_auto_para
         min_med = min(medians)
         max_med = max(medians)
         max_p99 = max(p99s) if p99s else (max(p95s) if p95s else max_med)
-        rec_min = max(3, min(8, _round_half_up(min_med * 0.5)))
+        # Floor at 5: D <= 4 yields p95=1.0 (MutMap) / p99=1.0 (MutMap+) and inflates window thresholds.
+        rec_min = max(5, min(8, _round_half_up(min_med * 0.5)))
         rec_max = max(50, _round_half_up(max(max_med * 3.0, max_p99 * 1.5)))
     else:
         min_med = max_med = max_p99 = None
