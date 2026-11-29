@@ -1,6 +1,8 @@
-"""Biallelic variant filtering, F2 / MutMap+ null simulation, and SNP-index computation."""
+"""Biallelic variant filtering, F2 / MutMap+ exact PMF & null simulation, and SNP-index computation."""
 
+from functools import lru_cache
 import gzip
+import math
 import os
 import re
 import sys
@@ -208,6 +210,103 @@ class VariantFilter:
         return self.filter_strand_bias(record, adfr)
 
 
+VALID_NULL_METHODS = ('exact', 'sim')
+
+
+@lru_cache(maxsize=512)
+def _log_factorial_array(n):
+    return np.array([math.lgamma(i + 1) for i in range(n + 1)], dtype=np.float64)
+
+
+def _log_comb_vec(n):
+    k = np.arange(n + 1, dtype=np.int64)
+    lg = _log_factorial_array(n)
+    return lg[n] - lg[k] - lg[n - k]
+
+
+@lru_cache(maxsize=1024)
+def _stage1_f2_allele_pmf(n_bulk):
+    """Exact Bin(2*n_bulk, 0.5) allele frequency grid and PMF for an F2 bulk."""
+    m = 2 * int(n_bulk)
+    k = np.arange(m + 1, dtype=np.int64)
+    pk = np.exp(_log_comb_vec(m) - m * math.log(2.0))
+    pk /= pk.sum()
+    return k / float(m), pk
+
+
+@lru_cache(maxsize=16384)
+def _exact_f2_bulk_pmf(depth, n_bulk):
+    """Exact Binomial-mixture read-count PMF over x=0..depth for an F2 bulk."""
+    depth = int(depth)
+    f, pk = _stage1_f2_allele_pmf(int(n_bulk))
+    x = np.arange(depth + 1, dtype=np.int64)[:, None]
+    lc_d = _log_comb_vec(depth)[:, None]
+    out = np.zeros(depth + 1, dtype=np.float64)
+    if np.any(f == 0.0):
+        out[0] += float(pk[f == 0.0].sum())
+    if np.any(f == 1.0):
+        out[depth] += float(pk[f == 1.0].sum())
+    mid = (f > 0.0) & (f < 1.0)
+    if np.any(mid):
+        fm = f[mid][None, :]
+        pkm = pk[mid]
+        log_b = lc_d + x * np.log(fm) + (depth - x) * np.log(1.0 - fm)
+        out += np.exp(log_b) @ pkm
+    out /= out.sum()
+    return out
+
+
+def _weighted_quantile(values, probs, quantiles=(0.99, 0.95)):
+    """Compute discrete weighted quantiles from probability mass values."""
+    if len(values) == 0 or len(probs) == 0:
+        raise ValueError('Empty distribution for quantile computation.')
+    total = float(probs.sum())
+    if not math.isfinite(total) or total <= 0.0:
+        raise ValueError('Zero probability mass under filtering constraints.')
+    probs = probs / total
+    order = np.argsort(values, kind='mergesort')
+    v_sorted = values[order]
+    cdf = np.cumsum(probs[order])
+    res = []
+    for q in quantiles:
+        idx = min(int(np.searchsorted(cdf, q - 1e-12, side='left')), len(v_sorted) - 1)
+        res.append(float(v_sorted[idx]))
+    return tuple(res)
+
+
+def exact_f2_depth(depth, n_bulk, min_snpindex):
+    """Exact analytical F2 bulk null threshold (p99, p95) conditioned on s >= min_snpindex."""
+    q = _exact_f2_bulk_pmf(depth, n_bulk)
+    s = np.arange(int(depth) + 1, dtype=np.float64) / float(depth)
+    mask = s >= min_snpindex
+    if not np.any(mask) or float(q[mask].sum()) <= 0.0:
+        raise ValueError(
+            'Exact null distribution has zero probability mass for depth={} '
+            'with --min-SNPindex {}. Please lower --min-SNPindex.'.format(depth, min_snpindex)
+        )
+    return _weighted_quantile(s[mask], q[mask], (0.99, 0.95))
+
+
+def exact_mutmap_plus_pair(wt_depth, mut_depth, n_wt_bulk, n_mut_bulk, min_snpindex):
+    """Exact analytical two-bulk F2 null threshold (p99, p95) for MutMap+ |s2 - s1|."""
+    q1 = _exact_f2_bulk_pmf(wt_depth, n_wt_bulk)
+    q2 = _exact_f2_bulk_pmf(mut_depth, n_mut_bulk)
+    s1 = np.arange(int(wt_depth) + 1, dtype=np.float64) / float(wt_depth)
+    s2 = np.arange(int(mut_depth) + 1, dtype=np.float64) / float(mut_depth)
+    joint = np.outer(q1, q2)
+    mask = ((s1[:, None] >= min_snpindex) | (s2[None, :] >= min_snpindex)) & ~(
+        (s1[:, None] >= MUTMAP_PLUS_FIXED_ALT_CUTOFF) & (s2[None, :] >= MUTMAP_PLUS_FIXED_ALT_CUTOFF)
+    )
+    if not np.any(mask) or float(joint[mask].sum()) <= 0.0:
+        raise ValueError(
+            'MutMap+ exact null distribution has zero probability mass for depth=({}, {}).'.format(
+                wt_depth, mut_depth
+            )
+        )
+    diffs = np.abs(s2[None, :] - s1[:, None])[mask]
+    return _weighted_quantile(diffs, joint[mask], (0.99, 0.95))
+
+
 def simulate_f2_depth(rng, depth, n_bulk, n_rep, min_snpindex):
     """Vectorized F2 bulk null simulation returning (p99, p95)."""
     p99_idx = min(max(int(0.99 * n_rep) - 1, 0), n_rep - 1)
@@ -378,8 +477,14 @@ def compute_snp_index(
     mutmap_plus=False,
     n_wt_bulk=None,
     seed=None,
+    null_method='exact',
 ):
-    """Filter VCF records, simulate F2/MutMap+ null thresholds, write snp_index.tsv & filter_summary.tsv."""
+    """Filter VCF records, compute exact or simulated null thresholds, write snp_index.tsv & filter_summary.tsv."""
+    method = str(null_method or 'exact').strip().lower()
+    if method not in VALID_NULL_METHODS:
+        raise ValueError('Unsupported null_method "{}"; choose one of {}.'.format(
+            null_method, ', '.join(VALID_NULL_METHODS)
+        ))
     print(timestamp(), 'Calculating {}SNP-index.'.format('MutMap+ Δ' if mutmap_plus else ''), flush=True)
     has_header = False
     gt_pos = ad_pos = adf_pos = adr_pos = None
@@ -554,21 +659,43 @@ def compute_snp_index(
         print(timestamp(), 'SNP-index calculation completed (0 variants kept).', flush=True)
         return False, filter_stats
 
-    rng = np.random.default_rng(np.random.SeedSequence(seed))
-    try:
-        if mutmap_plus:
-            thresholds = {
-                pair: simulate_mutmap_plus_pair(rng, pair[0], pair[1], wt_n, n_bulk, n_rep, min_snpindex)
-                for pair in sorted(unique_pairs)
-            }
-        else:
-            thresholds = {
-                dp: simulate_f2_depth(rng, dp, n_bulk, n_rep, min_snpindex)
-                for dp in sorted(unique_depths)
-            }
-    except ValueError as exc:
-        sys.stderr.write('{} Error: {}\n\n'.format(timestamp(), exc))
-        sys.exit(1)
+    if method == 'exact':
+        print(timestamp(), 'Computing exact analytical null thresholds (--null-method exact).', flush=True)
+        try:
+            if mutmap_plus:
+                thresholds = {
+                    pair: exact_mutmap_plus_pair(pair[0], pair[1], wt_n, n_bulk, min_snpindex)
+                    for pair in sorted(unique_pairs)
+                }
+            else:
+                thresholds = {
+                    dp: exact_f2_depth(dp, n_bulk, min_snpindex)
+                    for dp in sorted(unique_depths)
+                }
+        except ValueError as exc:
+            sys.stderr.write('{} Error: {}\n\n'.format(timestamp(), exc))
+            sys.exit(1)
+    else:
+        print(
+            timestamp(),
+            'Simulating Monte Carlo null thresholds (--null-method sim, N_rep={}, seed={}).'.format(n_rep, seed),
+            flush=True,
+        )
+        rng = np.random.default_rng(np.random.SeedSequence(seed))
+        try:
+            if mutmap_plus:
+                thresholds = {
+                    pair: simulate_mutmap_plus_pair(rng, pair[0], pair[1], wt_n, n_bulk, n_rep, min_snpindex)
+                    for pair in sorted(unique_pairs)
+                }
+            else:
+                thresholds = {
+                    dp: simulate_f2_depth(rng, dp, n_bulk, n_rep, min_snpindex)
+                    for dp in sorted(unique_depths)
+                }
+        except ValueError as exc:
+            sys.stderr.write('{} Error: {}\n\n'.format(timestamp(), exc))
+            sys.exit(1)
 
     kept_records.sort(key=lambda r: (natural_chrom_key(r[0]), r[1]))
     with open(snp_path, 'w') as out_fh:

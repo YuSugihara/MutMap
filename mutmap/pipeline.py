@@ -69,6 +69,7 @@ class PlotConfig:
     mutmap_plus: bool = False
     n_wt_bulk: int = None
     seed: int = 42
+    null_method: str = 'exact'
     chroms: str = None
     max_contigs: int = 50
     min_contig_len: object = 'auto'
@@ -118,6 +119,7 @@ class PipelineConfig:
     igv: bool = False
     indel: bool = False
     seed: int = 42
+    null_method: str = 'exact'
     resume: bool = False
     chroms: str = None
     max_contigs: int = 50
@@ -395,6 +397,7 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
         mutmap_plus=cfg.mutmap_plus,
         n_wt_bulk=cfg.n_wt_bulk,
         seed=resolved_seed,
+        null_method=cfg.null_method,
     )
 
     full_depth_stats = (filter_stats.get('variant_qc') or {}).get('depths') or pre_depth_stats
@@ -460,6 +463,7 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
         'step': cfg.step,
         'min_contig_len': cfg.min_contig_len,
         'seed': cfg.seed,
+        'null_method': cfg.null_method,
         'trim': cfg.trim,
         'trim_params': cfg.trim_params,
         'no_auto_params': cfg.no_auto_params,
@@ -471,6 +475,7 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
         'step': res_step,
         'min_contig_len': res_mcl,
         'seed': resolved_seed,
+        'null_method': cfg.null_method,
         'trim': bool(cfg.trim),
         'trim_params': trim_auto.get('trim_params', cfg.trim_params),
     }
@@ -513,8 +518,8 @@ def run_plot_pipeline(cfg: PlotConfig, upstream_qc=None):
     }
     print(
         timestamp(),
-        'Resolved parameters: -d {} -D {} -w {} -s {} --min-contig-len {} --seed {}.'.format(
-            res_min_depth, res_max_depth, res_window, res_step, res_mcl, resolved_seed
+        'Resolved parameters: -d {} -D {} -w {} -s {} --min-contig-len {} --null-method {} --seed {}.'.format(
+            res_min_depth, res_max_depth, res_window, res_step, res_mcl, cfg.null_method, resolved_seed
         ),
         flush=True,
     )
@@ -848,6 +853,7 @@ def run_full_pipeline(cfg: PipelineConfig):
         mutmap_plus=mutmap_plus,
         n_wt_bulk=cfg.n_wt_bulk,
         seed=cfg.seed,
+        null_method=cfg.null_method,
         chroms=cfg.chroms,
         max_contigs=cfg.max_contigs,
         min_contig_len=cfg.min_contig_len,

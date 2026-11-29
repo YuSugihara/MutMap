@@ -535,6 +535,7 @@ def build_reproducible_command(cfg, resolved_params):
     parts.extend(['-n', str(cfg.n_bulk)])
     if getattr(cfg, 'n_wt_bulk', None) is not None:
         parts.extend(['--N-wt-bulk', str(cfg.n_wt_bulk)])
+    null_method = str(getattr(cfg, 'null_method', 'exact') or 'exact').strip().lower()
     parts.extend([
         '-d', str(resolved_params['min_depth']),
         '-D', str(resolved_params['max_depth']),
@@ -543,9 +544,13 @@ def build_reproducible_command(cfg, resolved_params):
         '--min-contig-len', str(resolved_params['min_contig_len']),
         '-m', str(cfg.min_snpindex),
         '-S', str(cfg.strand_bias),
-        '-N', str(cfg.n_rep),
-        '--seed', str(resolved_params['seed']),
+        '--null-method', null_method,
     ])
+    if null_method == 'sim':
+        parts.extend([
+            '-N', str(cfg.n_rep),
+            '--seed', str(resolved_params['seed']),
+        ])
     if getattr(cfg, 'indel', False):
         parts.append('--indel')
     return ' '.join(parts)

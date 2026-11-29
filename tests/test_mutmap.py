@@ -24,7 +24,15 @@ from mutmap.autoparams import (
 from mutmap.calling import build_chunks, read_contigs
 from mutmap.cli import build_mutmap_parser, build_mutplot_parser, validate_mutmap_args, validate_mutplot_args
 from mutmap.exec import run_pipeline
-from mutmap.index import VariantFilter, compute_snp_index, natural_chrom_key, simulate_f2_depth, simulate_mutmap_plus_pair
+from mutmap.index import (
+    VariantFilter,
+    compute_snp_index,
+    exact_f2_depth,
+    exact_mutmap_plus_pair,
+    natural_chrom_key,
+    simulate_f2_depth,
+    simulate_mutmap_plus_pair,
+)
 from mutmap.pipeline import (
     PipelineConfig,
     PlotConfig,
@@ -844,6 +852,68 @@ class TestMutMapV3(unittest.TestCase):
             self.assertFalse(cfg_no.html_report)
             run_plot_pipeline(cfg_no)
             self.assertFalse(os.path.exists(os.path.join(out_no, 'report.html')))
+
+    def test_exact_pmf_null_method_and_cli_selection(self):
+        rng = np.random.default_rng(12345)
+        for depth in (10, 30, 80):
+            ex99, ex95 = exact_f2_depth(depth, 20, 0.3)
+            s99, s95 = simulate_f2_depth(rng, depth, 20, 10000, 0.3)
+            self.assertGreaterEqual(ex99, ex95)
+            self.assertAlmostEqual(ex99, s99, delta=0.05)
+            self.assertAlmostEqual(ex95, s95, delta=0.05)
+
+        ex_p99, ex_p95 = exact_mutmap_plus_pair(25, 35, 20, 20, 0.3)
+        sim_p99, sim_p95 = simulate_mutmap_plus_pair(np.random.default_rng(77), 25, 35, 20, 20, 10000, 0.3)
+        self.assertGreaterEqual(ex_p99, ex_p95)
+        self.assertAlmostEqual(ex_p99, sim_p99, delta=0.05)
+        self.assertAlmostEqual(ex_p95, sim_p95, delta=0.05)
+
+        # Deterministic exact calculation & zero-mass validation
+        self.assertEqual(exact_f2_depth(25, 20, 0.3), exact_f2_depth(25, 20, 0.3))
+        with self.assertRaises(ValueError):
+            exact_f2_depth(5, 20, 1.1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ref_fa = os.path.join(tmpdir, 'ref.fa')
+            vcf_path = os.path.join(tmpdir, 'in.vcf')
+            with open(ref_fa, 'w') as fh:
+                fh.write('>chr1\n' + 'ACGT' * 300 + '\n')
+            with open(vcf_path, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n##contig=<ID=chr1,length=1200>\n')
+                fh.write('#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tcult\tbulk\n')
+                fh.write('chr1\t100\t.\tA\tG\t50\t.\tMQ=60\tGT:AD\t0/0:25,0\t0/1:10,15\n')
+                fh.write('chr1\t200\t.\tC\tT\t50\t.\tMQ=60\tGT:AD\t0/0:25,0\t1/1:0,25\n')
+
+            with self.assertRaises(ValueError):
+                compute_snp_index(vcf_path, os.path.join(tmpdir, 'bad'), null_method='invalid')
+
+            mm_args = build_mutmap_parser().parse_args([
+                '-r', ref_fa, '-c', vcf_path, '-b', vcf_path, '-n', '20', '-o', os.path.join(tmpdir, 'm_default'),
+            ])
+            self.assertEqual(mm_args.null_method, 'exact')
+
+            out_exact = os.path.join(tmpdir, 'out_exact')
+            mp_args = build_mutplot_parser().parse_args([
+                '-v', vcf_path, '-o', out_exact, '-n', '20', '--no-html-report',
+            ])
+            cfg_exact = validate_mutplot_args(mp_args)
+            self.assertEqual(cfg_exact.null_method, 'exact')
+            summary_exact = run_plot_pipeline(cfg_exact)
+            self.assertEqual(summary_exact['parameters']['null_method'], 'exact')
+            self.assertEqual(summary_exact['parameters_resolved']['null_method'], 'exact')
+            self.assertIn('--null-method exact', summary_exact['reproducible_command'])
+            self.assertNotIn('-N ', summary_exact['reproducible_command'])
+
+            out_sim = os.path.join(tmpdir, 'out_sim')
+            mp_sim = build_mutplot_parser().parse_args([
+                '-v', vcf_path, '-o', out_sim, '-n', '20', '--null-method', 'sim', '-N', '200', '--seed', '99', '--no-html-report',
+            ])
+            cfg_sim = validate_mutplot_args(mp_sim)
+            self.assertEqual(cfg_sim.null_method, 'sim')
+            summary_sim = run_plot_pipeline(cfg_sim)
+            self.assertEqual(summary_sim['parameters']['null_method'], 'sim')
+            self.assertEqual(summary_sim['parameters_resolved']['null_method'], 'sim')
+            self.assertIn('--null-method sim -N 200 --seed 99', summary_sim['reproducible_command'])
 
 
 if __name__ == '__main__':
