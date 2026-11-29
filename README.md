@@ -19,7 +19,7 @@
 - [Installation](#installation)
 - [Usage](#usage)
 - [Outputs](#outputs)
-- [Interactive Viewer (GitHub Pages)](#interactive-viewer-github-pages)
+- [Interactive Viewer](#interactive-viewer)
 
 ---
 
@@ -57,15 +57,14 @@ bash test/mutmap.sh
 ---
 
 ## What's New in v3.0.0
+- **Standalone interactive HTML report (`OUT_DIR/report.html`)**: Automatically generates an offline, single-file interactive viewer report (zero installation or GitHub Pages needed; pass `--no-html-report` to skip), with the **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)** web app also available on GitHub Pages.
+- **Simulation-free exact null thresholds (`--null-method exact`)**: Computes analytical p95/p99 thresholds directly from the exact discrete probability mass function by default — deterministic, zero Monte Carlo noise, and orders of magnitude faster (legacy simulation remains available via `--null-method sim`).
 - **100% Java-free**: Replaced Trimmomatic with **`fastp`** (enabled by default for FASTQ inputs; skip with `--no-trim`) and replaced SnpEff as the primary annotator with a low-memory **pure-Python GFF3/GTF annotator** (`-g / --gff`; legacy `-e / --snpEff` remains optional).
-- **QC-driven `auto` parameters & full provenance**: Automatically tunes depth filters (`-d`, `-D`), sliding-window size/step (`-w`, `-s`), scaffold cutoff (`--min-contig-len`), `fastp -l`, and reproducible `--seed 42` directly from your dataset, recording resolved values, rationales, and a copy-pasteable `reproducible_command` in `summary.json` and `qc/qc_summary.tsv` (disable via `--no-auto-params`).
+- **QC-driven `auto` parameters & diagnostics**: Automatically tunes depth filters (`-d`, `-D`), sliding-window size/step (`-w`, `-s`), scaffold cutoff (`--min-contig-len`), and `fastp -l`, extracts FASTQ/BAM/VCF/window QC metrics into `qc/qc_metrics.json` and `qc/qc_summary.tsv` with actionable warnings, and records a copy-pasteable `reproducible_command` in `summary.json` (disable via `--no-auto-params`).
+- **MutMap+ support (`--wt-bulk`)**: Compare a wild-type F2 bulk directly against a mutant F2 bulk ($\Delta\text{SNP-index}$) without parental resequencing, automatically filtering fixed-ALT (`>= 0.9` in both bulks) background polymorphisms (plus **v2.4.1** cultivar `1/1` polarization fix).
 - **`minibwa` default aligner**: Uses [`minibwa`](https://github.com/lh3/minibwa) by default (`--minibwa-low-mem` supported for huge genomes), with `--aligner bwa` and `--aligner bwa-mem2` also supported.
-- **Strictly biallelic focus & `1/1` fix**: Variant calling (`N_ALT==1`) and filtering (`len(AD) == 2`) focus cleanly on biallelic sites, and include the **v2.4.1** fix preserving `SNP-index = 1.0` reversion mutations at `1/1` cultivar sites.
-- **MutMap+ support (`--wt-bulk`)**: Compare a wild-type F2 bulk directly against a mutant F2 bulk ($\Delta\text{SNP-index}$) without parental resequencing, automatically filtering fixed-ALT (`>= 0.9` in both bulks) background polymorphisms.
-- **Runtime QC & parameter diagnostics**: Automatically extracts FASTQ, BAM (`samtools stats/coverage/markdup`), VCF depth/MQ, and sliding-window metrics into `qc/qc_metrics.json` and `qc/qc_summary.tsv` with actionable parameter warnings.
-- **Genome-wide Manhattan plot**: Automatically writes `plots/snp_index_manhattan.<fmt>` (or `delta_snp_index_manhattan.<fmt>` in MutMap+ mode) alongside per-chromosome plots.
-- **Modular architecture & Python API**: Clean-slate implementation under `mutmap/` (`cli`, `pipeline`, `exec`, `preprocess`, `align`, `calling`, `annotate`, `index`, `window`, `qc`, `plotting`) with simulation-free exact PMF null thresholds (`--null-method exact`, default) and optional Monte Carlo simulation (`--null-method sim`), $O(N + W)$ smoothing, `--resume` state validation, `--seed`, `--chroms` / automatic DPI clamping, and `mutmap.run_full_pipeline` / `mutmap.run_plot_pipeline`.
-- **Clean role-based outputs & candidate tables**: Organizes results uniformly across both `mutmap` and `mutplot` (`plots/`, `candidates/`, `tables/`, `qc/`, `vcf/`, `summary.json`).
+- **Clean role-based outputs & genome-wide Manhattan plot**: Organizes results uniformly across both `mutmap` and `mutplot` (`plots/`, `candidates/`, `tables/`, `qc/`, `vcf/`, `report.html`, `summary.json`), alongside per-chromosome plots.
+- **Modular architecture & Python API**: Clean-slate implementation under `mutmap/` (`cli`, `pipeline`, `exec`, `preprocess`, `align`, `calling`, `annotate`, `index`, `window`, `qc`, `plotting`) with $O(N + W)$ smoothing, `--resume` state validation, `--chroms` / automatic DPI clamping, and `mutmap.run_full_pipeline` / `mutmap.run_plot_pipeline`.
 
 See [CHANGELOG.md](CHANGELOG.md) for full details and v2 migration notes.
 
@@ -115,7 +114,7 @@ pip install git+https://github.com/YuSugihara/MutMap.git
 - In standard MutMap mode (`-c`), you may use a reference genome from a line other than the wild-type cultivar; cultivar polarization (both `0/0` and `1/1`) is handled automatically from VCF genotypes (`CULTIVAR_GT` is shown in `candidate_variants.tsv`).
 - In **MutMap+ (`--wt-bulk`)** mode, use a reference genome close to the wild-type line when possible (sites with ALT allele frequency `>= 0.9` in both bulks are filtered as `fixed_alt` background divergence).
 - **`auto` parameter tuning (default)**: `-d / --min-depth`, `-D / --max-depth`, `-w / --window`, `-s / --step`, `--min-contig-len`, and `fastp -l` default to `auto` and scale from sample depth, chromosome length, variant density, and read length; resolved parameters and reasons are recorded in `summary.json` and `qc/qc_summary.tsv` (pass `--no-auto-params` to force classic fixed defaults `-d 8 -D 250 -w 2000 -s 100 --min-contig-len 0`, with out-of-band QC warnings).
-- FASTQ inputs are trimmed with `fastp` by default (`--no-trim` skips trimming; `--seed` defaults to `42`).
+- FASTQ inputs are trimmed with `fastp` by default (`--no-trim` skips trimming; `--null-method` defaults to `exact`, with legacy simulation via `--null-method sim`).
 - Small contigs excluded by `--min-contig-len` are grouped cleanly into the `Other (N)` summary bin on the Manhattan plot while remaining in all TSV tables.
 
 <details>
@@ -234,7 +233,7 @@ Inside `OUT_DIR` (identical result structure for both `mutmap` and `mutplot`):
 │   ├── candidate_regions.tsv           # Merged p95/p99 candidate intervals
 │   └── candidate_variants.tsv          # Ranked variants with REF/ALT, CULTIVAR_GT & gene impact
 ├── tables/
-│   ├── snp_index.tsv                   # Filtered variants & null simulation thresholds
+│   ├── snp_index.tsv                   # Filtered variants & p95/p99 null thresholds
 │   ├── sliding_window.tsv              # Smoothed window averages & thresholds
 │   └── filter_summary.tsv              # Variant counts and discard reasons
 ├── qc/
@@ -256,10 +255,11 @@ Inside `OUT_DIR` (identical result structure for both `mutmap` and `mutplot`):
 
 ---
 
-## Interactive Viewer (GitHub Pages & Local CLI)
-Inspect `OUT_DIR` (or `tables/snp_index.tsv` + `tables/sliding_window.tsv` + `candidates/` + `qc/` + optional GFF3/GTF or annotated VCF) directly in your browser with zero server uploads — filter `HIGH`/`MODERATE` candidate causal mutations, zoom into linkage intervals with aligned gene/exon tracks, inspect QC diagnostics, and export PNG/SVG figures or a self-contained offline HTML report:
+## Interactive Viewer
+Every `mutmap` / `mutplot` run automatically creates a self-contained offline **`OUT_DIR/report.html`** — open it directly in any browser without internet access or GitHub Pages to filter `HIGH`/`MODERATE` candidate causal mutations, zoom into linkage intervals with aligned gene/exon tracks, inspect QC diagnostics, and export PNG/SVG figures (pass `--no-html-report` to skip):
 
 [![MutMap interactive demo in SNPindexViewer](https://raw.githubusercontent.com/YuSugihara/SNPindexViewer/main/assets/demo_mutmap.gif?v=c04458e)](https://yusugihara.github.io/SNPindexViewer/)
 
-- Web app: **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**
+You can also inspect any existing `OUT_DIR` (or `tables/` + `candidates/` + `qc/` + optional GFF3/GTF or annotated VCF) directly on the web with zero server uploads via GitHub Pages or the standalone viewer repository:
+- GitHub Pages web app: **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)**
 - Source & local CLI (`snpindex-viewer OUT_DIR`): **[YuSugihara/SNPindexViewer](https://github.com/YuSugihara/SNPindexViewer)**
