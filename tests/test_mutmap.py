@@ -584,6 +584,36 @@ class TestMutMapV3(unittest.TestCase):
             self.assertEqual(len(trim_warns), 1)
             self.assertIsNone(trim_warns[0]['suggested_value'])
 
+            diag_dense_lowd = diagnose_parameters(
+                {
+                    'fastq': [], 'bam': {},
+                    'filter_summary': {'kept_variants': 15000, 'total_vcf_records': 30000, 'discard_reasons': {}},
+                    'variant': {},
+                    'window': {'median_variants_per_window': 120.0, 'pct_empty_windows': 0.0},
+                },
+                {'min_depth': 3, 'max_depth': 50, 'window': 1000, 'step': 50},
+                tool='mutmap',
+            )
+            self.assertTrue(any(
+                w['parameter'] == '-d / --min-depth' and 'Tune panel' in w['message']
+                for w in diag_dense_lowd['warnings']
+            ))
+
+            diag_sparse_lowd = diagnose_parameters(
+                {
+                    'fastq': [], 'bam': {},
+                    'filter_summary': {'kept_variants': 2500, 'total_vcf_records': 10000, 'discard_reasons': {}},
+                    'variant': {},
+                    'window': {'median_variants_per_window': 5.0, 'pct_empty_windows': 0.0},
+                },
+                {'min_depth': 4, 'max_depth': 50, 'window': 2000, 'step': 100},
+                tool='mutmap',
+            )
+            self.assertFalse(any(
+                w['parameter'] == '-d / --min-depth' and 'Tune panel' in w['message']
+                for w in diag_sparse_lowd['warnings']
+            ))
+
             ref = os.path.join(tmp, 'r.fa')
             fq = os.path.join(tmp, 's.fq.gz')
             bam = os.path.join(tmp, 's.bam')
