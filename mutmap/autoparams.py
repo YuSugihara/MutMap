@@ -464,7 +464,7 @@ def resolve_window_and_step(
         min_phys_kb = max(1, _round_half_up((scale_bp / 1000.0) * 0.025))
         max_phys_kb = max(min_phys_kb, _round_half_up((scale_bp / 1000.0) * 0.09))
 
-    target_vars = 10.0 if tool == 'mutmap' else 30.0
+    target_vars = 10.0 if tool in ('mutmap', 'mutmap+') else 30.0
     vars_per_kb = (n_vars / max(1.0, total_bp / 1000.0)) if n_vars > 0 else 0.0
     raw_kb = (target_vars / vars_per_kb) if vars_per_kb > 0 else float(max_phys_kb)
     clamped_kb = max(float(min_phys_kb), min(float(max_phys_kb), raw_kb))

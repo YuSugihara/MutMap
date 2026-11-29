@@ -915,6 +915,103 @@ class TestMutMapV3(unittest.TestCase):
             self.assertEqual(summary_sim['parameters_resolved']['null_method'], 'sim')
             self.assertIn('--null-method sim -N 200 --seed 99', summary_sim['reproducible_command'])
 
+    def test_claude_audit_regressions_h1_m1_m5_l1_l2_l5_l7_l9(self):
+        # H-1 (-m 0 excludes x=0) & per-depth SeedSequence invariance in sim mode
+        with tempfile.TemporaryDirectory() as tmpdir:
+            vcf_a = os.path.join(tmpdir, 'a.vcf')
+            vcf_b = os.path.join(tmpdir, 'b.vcf')
+            with open(vcf_a, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tcult\tbulk\n')
+                fh.write('chr1\t10\t.\tA\tG\t50\t.\t.\tGT:AD\t0/0:20,0\t0/1:7,1\n')
+                fh.write('chr1\t20\t.\tC\tT\t50\t.\t.\tGT:AD\t0/0:20,0\t0/1:10,5\n')
+            with open(vcf_b, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tcult\tbulk\n')
+                fh.write('chr1\t10\t.\tA\tG\t50\t.\t.\tGT:AD\t0/0:20,0\t0/1:7,1\n')
+                fh.write('chr1\t15\t.\tG\tA\t50\t.\t.\tGT:AD\t0/0:20,0\t0/1:5,5\n')
+                fh.write('chr1\t20\t.\tC\tT\t50\t.\t.\tGT:AD\t0/0:20,0\t0/1:10,5\n')
+
+            out_a = os.path.join(tmpdir, 'out_a')
+            out_b = os.path.join(tmpdir, 'out_b')
+            os.makedirs(out_a)
+            os.makedirs(out_b)
+            compute_snp_index(vcf_a, out_a, min_depth=4, min_snpindex=0.0, n_rep=2000, seed=42, null_method='sim')
+            compute_snp_index(vcf_b, out_b, min_depth=4, min_snpindex=0.0, n_rep=2000, seed=42, null_method='sim')
+            with open(os.path.join(out_a, 'tables' if False else 'snp_index.tsv')) as fa:
+                rows_a = [l.strip() for l in fa if l.strip()]
+            with open(os.path.join(out_b, 'snp_index.tsv')) as fb:
+                rows_b = [l.strip() for l in fb if l.strip()]
+            self.assertEqual(rows_a[0], rows_b[0])
+            self.assertEqual(rows_a[1], rows_b[2])
+
+            # M-1: strict > keeps Type-I error <= 0.05 even at low depth (depth=4, 8, 9)
+            rng_null = np.random.default_rng(2026)
+            for dp in (4, 5, 8, 9):
+                p99, p95 = exact_f2_depth(dp, 20, 0.3)
+                freqs = rng_null.binomial(40, 0.5, size=20000) / 40.0
+                x = rng_null.binomial(dp, freqs)
+                s = x / float(dp)
+                kept = s[(x > 0) & (s >= 0.3)]
+                self.assertLessEqual(float(np.mean(kept > p95 + 1e-12)), 0.05 + 0.005)
+
+            # L-1: --resume must fail when BAM/VCF exists without pipeline_state.json
+            bad_res_dir = os.path.join(tmpdir, 'no_state')
+            os.makedirs(os.path.join(bad_res_dir, 'bam'))
+            open(os.path.join(bad_res_dir, 'bam', 'cultivar.bam'), 'w').close()
+            with self.assertRaises(SystemExit):
+                _check_and_save_resume_state(bad_res_dir, {'mode': 'mutmap', 'aligner': 'minibwa'}, True, True)
+
+            # L-2: BAM QC cache invalidates when min_mq/min_depth/max_depth changes
+            fake_bam = os.path.join(tmpdir, 'fake.bam')
+            open(fake_bam, 'w').close()
+            cache_file = os.path.join(tmpdir, 'bam_qc.json')
+            with open(cache_file, 'w') as fh:
+                json.dump({'label': 'bulk', 'mean_depth': 99.0, '_cache_key': {'min_mq': 40, 'min_depth': 8, 'max_depth': 250}}, fh)
+            hit = collect_bam_metrics(fake_bam, 'bulk', min_mq=40, min_depth=8, max_depth=250, cache_path=cache_file)
+            self.assertEqual(hit['mean_depth'], 99.0)
+            with mock.patch('mutmap.qc.sbp.run') as mock_run:
+                mock_run.return_value = mock.Mock(returncode=1, stdout='')
+                miss = collect_bam_metrics(fake_bam, 'bulk', min_mq=30, min_depth=8, max_depth=250, cache_path=cache_file)
+            self.assertFalse(miss['stats_ok'])
+
+            # L-5: phase != 0 or non-ATG does NOT call start_lost; symbolic ALT '*' is safe; ref_mismatches tracked
+            ref_fa = os.path.join(tmpdir, 'ann_ref.fa')
+            gff_file = os.path.join(tmpdir, 'ann.gff3')
+            ann_vcf = os.path.join(tmpdir, 'ann.vcf')
+            out_ann_vcf = os.path.join(tmpdir, 'ann.out.vcf')
+            with open(ref_fa, 'w') as fh:
+                fh.write('>chr1\nNNNNN' + 'GCTATGGGTAAATGA' + 'NNNNN\n')
+            with open(gff_file, 'w') as fh:
+                fh.write('##gff-version 3\n')
+                fh.write('chr1\tsim\tgene\t6\t20\t.\t+\t.\tID=G_inc\n')
+                fh.write('chr1\tsim\tmRNA\t6\t20\t.\t+\t.\tID=T_inc;Parent=G_inc\n')
+                fh.write('chr1\tsim\tCDS\t6\t20\t.\t+\t1\tParent=T_inc\n')
+            with open(ann_vcf, 'w') as fh:
+                fh.write('##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n')
+                fh.write('chr1\t7\t.\tC\tA\t50\t.\t.\n')
+                fh.write('chr1\t10\t.\tG\t*\t50\t.\t.\n')
+            ann = VariantAnnotator(ref_fa, gff_file)
+            res_non_atg = ann.annotate_variant('chr1', 7, 'C', 'A')
+            self.assertNotIn('start_lost', res_non_atg)
+            self.assertIn('missense_variant', res_non_atg)
+            self.assertIn('sequence_variant|MODIFIER', ann.annotate_variant('chr1', 10, 'G', '*'))
+            st = {}
+            ann.annotate_vcf(ann_vcf, out_ann_vcf, stats_out=st)
+            self.assertGreater(st['ref_mismatches'], 0)
+
+            # L-7: contig with ':' uses BED (-R)
+            os.makedirs(os.path.join(tmpdir, 'vcf'), exist_ok=True)
+            chunks = build_chunks([('HLA-A*01:01', 1000)], tmpdir, 'mutmap', 1)
+            self.assertEqual(chunks[0]['region_flag'], '-R')
+
+            # L-9: reject --indel + --skip-indels
+            args_bad = build_mutmap_parser().parse_args([
+                '-r', ref_fa, '-c', ann_vcf, '-b', ann_vcf, '-n', '20', '-o', os.path.join(tmpdir, 'bad_combo'),
+                '--indel', '--skip-indels',
+            ])
+            with mock.patch('mutmap.cli.validate_inputs', return_value=([], 0)):
+                with self.assertRaises(SystemExit):
+                    validate_mutmap_args(args_bad)
+
 
 if __name__ == '__main__':
     unittest.main()

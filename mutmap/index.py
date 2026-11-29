@@ -275,10 +275,12 @@ def _weighted_quantile(values, probs, quantiles=(0.99, 0.95)):
 
 
 def exact_f2_depth(depth, n_bulk, min_snpindex):
-    """Exact analytical F2 bulk null threshold (p99, p95) conditioned on s >= min_snpindex."""
+    """Exact analytical F2 bulk null threshold (p99, p95) conditioned on polymorphic x>0 and s>=min_snpindex."""
+    depth = int(depth)
     q = _exact_f2_bulk_pmf(depth, n_bulk)
-    s = np.arange(int(depth) + 1, dtype=np.float64) / float(depth)
-    mask = s >= min_snpindex
+    x = np.arange(depth + 1, dtype=np.int64)
+    s = x.astype(np.float64) / float(depth)
+    mask = (x > 0) & (s >= min_snpindex)
     if not np.any(mask) or float(q[mask].sum()) <= 0.0:
         raise ValueError(
             'Exact null distribution has zero probability mass for depth={} '
@@ -289,13 +291,19 @@ def exact_f2_depth(depth, n_bulk, min_snpindex):
 
 def exact_mutmap_plus_pair(wt_depth, mut_depth, n_wt_bulk, n_mut_bulk, min_snpindex):
     """Exact analytical two-bulk F2 null threshold (p99, p95) for MutMap+ |s2 - s1|."""
-    q1 = _exact_f2_bulk_pmf(wt_depth, n_wt_bulk)
-    q2 = _exact_f2_bulk_pmf(mut_depth, n_mut_bulk)
-    s1 = np.arange(int(wt_depth) + 1, dtype=np.float64) / float(wt_depth)
-    s2 = np.arange(int(mut_depth) + 1, dtype=np.float64) / float(mut_depth)
+    d1, d2 = int(wt_depth), int(mut_depth)
+    q1 = _exact_f2_bulk_pmf(d1, n_wt_bulk)
+    q2 = _exact_f2_bulk_pmf(d2, n_mut_bulk)
+    x1 = np.arange(d1 + 1, dtype=np.int64)[:, None]
+    x2 = np.arange(d2 + 1, dtype=np.int64)[None, :]
+    s1 = x1.astype(np.float64) / float(d1)
+    s2 = x2.astype(np.float64) / float(d2)
     joint = np.outer(q1, q2)
-    mask = ((s1[:, None] >= min_snpindex) | (s2[None, :] >= min_snpindex)) & ~(
-        (s1[:, None] >= MUTMAP_PLUS_FIXED_ALT_CUTOFF) & (s2[None, :] >= MUTMAP_PLUS_FIXED_ALT_CUTOFF)
+    mask = (
+        ((s1 >= min_snpindex) | (s2 >= min_snpindex))
+        & ~((x1 == 0) & (x2 == 0))
+        & ~((x1 == d1) & (x2 == d2))
+        & ~((s1 >= MUTMAP_PLUS_FIXED_ALT_CUTOFF) & (s2 >= MUTMAP_PLUS_FIXED_ALT_CUTOFF))
     )
     if not np.any(mask) or float(joint[mask].sum()) <= 0.0:
         raise ValueError(
@@ -303,7 +311,7 @@ def exact_mutmap_plus_pair(wt_depth, mut_depth, n_wt_bulk, n_mut_bulk, min_snpin
                 wt_depth, mut_depth
             )
         )
-    diffs = np.abs(s2[None, :] - s1[:, None])[mask]
+    diffs = np.abs(s2 - s1)[mask]
     return _weighted_quantile(diffs, joint[mask], (0.99, 0.95))
 
 
@@ -328,8 +336,9 @@ def simulate_f2_depth(rng, depth, n_bulk, n_rep, min_snpindex):
                 )
             )
         freqs = rng.binomial(n_alleles, 0.5, size=batch) / denom
-        indices = rng.binomial(depth, freqs) / float(depth)
-        kept = indices[indices >= min_snpindex]
+        x = rng.binomial(depth, freqs)
+        indices = x / float(depth)
+        kept = indices[(x > 0) & (indices >= min_snpindex)]
         if kept.size > 0:
             chunks.append(kept)
             collected += kept.size
@@ -366,10 +375,15 @@ def simulate_mutmap_plus_pair(rng, wt_depth, mut_depth, n_wt_bulk, n_mut_bulk, n
             )
         f1 = rng.binomial(n1_alleles, 0.5, size=batch) / float(n1_alleles)
         f2 = rng.binomial(n2_alleles, 0.5, size=batch) / float(n2_alleles)
-        s1 = rng.binomial(wt_depth, f1) / float(wt_depth)
-        s2 = rng.binomial(mut_depth, f2) / float(mut_depth)
-        mask = ((s1 >= min_snpindex) | (s2 >= min_snpindex)) & ~(
-            (s1 >= MUTMAP_PLUS_FIXED_ALT_CUTOFF) & (s2 >= MUTMAP_PLUS_FIXED_ALT_CUTOFF)
+        x1 = rng.binomial(wt_depth, f1)
+        x2 = rng.binomial(mut_depth, f2)
+        s1 = x1 / float(wt_depth)
+        s2 = x2 / float(mut_depth)
+        mask = (
+            ((s1 >= min_snpindex) | (s2 >= min_snpindex))
+            & ~((x1 == 0) & (x2 == 0))
+            & ~((x1 == wt_depth) & (x2 == mut_depth))
+            & ~((s1 >= MUTMAP_PLUS_FIXED_ALT_CUTOFF) & (s2 >= MUTMAP_PLUS_FIXED_ALT_CUTOFF))
         )
         diffs = np.abs(s2[mask] - s1[mask])
         if diffs.size > 0:
@@ -672,7 +686,7 @@ def compute_snp_index(
                     dp: exact_f2_depth(dp, n_bulk, min_snpindex)
                     for dp in sorted(unique_depths)
                 }
-        except ValueError as exc:
+        except (ValueError, MemoryError) as exc:
             sys.stderr.write('{} Error: {}\n\n'.format(timestamp(), exc))
             sys.exit(1)
     else:
@@ -681,19 +695,27 @@ def compute_snp_index(
             'Simulating Monte Carlo null thresholds (--null-method sim, N_rep={}, seed={}).'.format(n_rep, seed),
             flush=True,
         )
-        rng = np.random.default_rng(np.random.SeedSequence(seed))
+        fallback_rng = None if seed is not None else np.random.default_rng()
         try:
             if mutmap_plus:
                 thresholds = {
-                    pair: simulate_mutmap_plus_pair(rng, pair[0], pair[1], wt_n, n_bulk, n_rep, min_snpindex)
+                    pair: simulate_mutmap_plus_pair(
+                        np.random.default_rng(np.random.SeedSequence([int(seed), int(pair[0]), int(pair[1])]))
+                        if seed is not None else fallback_rng,
+                        pair[0], pair[1], wt_n, n_bulk, n_rep, min_snpindex,
+                    )
                     for pair in sorted(unique_pairs)
                 }
             else:
                 thresholds = {
-                    dp: simulate_f2_depth(rng, dp, n_bulk, n_rep, min_snpindex)
+                    dp: simulate_f2_depth(
+                        np.random.default_rng(np.random.SeedSequence([int(seed), int(dp)]))
+                        if seed is not None else fallback_rng,
+                        dp, n_bulk, n_rep, min_snpindex,
+                    )
                     for dp in sorted(unique_depths)
                 }
-        except ValueError as exc:
+        except (ValueError, MemoryError) as exc:
             sys.stderr.write('{} Error: {}\n\n'.format(timestamp(), exc))
             sys.exit(1)
 

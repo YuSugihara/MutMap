@@ -160,9 +160,9 @@ def detect_candidate_regions(
             else:
                 n_in_win = 0
             abs_val = abs(val)
-            passes_sig = (n_in_win >= eff_min_vars) and (abs_val >= abs(p95))
+            passes_sig = (n_in_win >= eff_min_vars) and (abs_val > abs(p95) + 1e-12)
             if passes_sig:
-                is_p99 = abs_val >= abs(p99)
+                is_p99 = abs_val > abs(p99) + 1e-12
                 if cur is None and regions and regions[-1]['CHROM'] == chr_name and w_start <= regions[-1]['END']:
                     cur = regions.pop()
                 if cur is None or w_start > cur['END']:
@@ -202,8 +202,8 @@ def detect_candidate_regions(
             if chr_snps is not None and not chr_snps.empty:
                 sub = chr_snps[(chr_snps['POSI'] >= reg['START']) & (chr_snps['POSI'] <= reg['END'])]
                 abs_d = sub['SNPindex'].abs()
-                reg['N_P95_SNPS'] = int((abs_d >= sub['p95'].abs()).sum())
-                reg['N_P99_SNPS'] = int((abs_d >= sub['p99'].abs()).sum())
+                reg['N_P95_SNPS'] = int((abs_d > sub['p95'].abs() + 1e-12).sum())
+                reg['N_P99_SNPS'] = int((abs_d > sub['p99'].abs() + 1e-12).sum())
                 if 'impact' in sub.columns:
                     reg['N_HIGH_MOD'] = int(sub['impact'].isin(['HIGH', 'MODERATE']).sum())
                 else:
@@ -284,7 +284,7 @@ def _extract_vcf_annotations(vcf_path, target_keys):
 
 def write_candidate_variants(out_dir, snp_df, vcf_path, has_annotation=False, mutmap_plus=False):
     """Write prioritized p95-exceeding candidate variants enriched with alleles & annotations."""
-    sig_df = snp_df[snp_df['p95'].abs() <= snp_df['SNPindex'].abs()].copy()
+    sig_df = snp_df[snp_df['SNPindex'].abs() > (snp_df['p95'].abs() + 1e-12)].copy()
     cols = [
         'CHROM', 'POSI', 'REF', 'ALT',
     ] + ([] if mutmap_plus else ['CULTIVAR_GT']) + [
@@ -311,7 +311,7 @@ def write_candidate_variants(out_dir, snp_df, vcf_path, has_annotation=False, mu
         idx_val = float(row['SNPindex'])
         p95 = float(row['p95'])
         p99 = float(row['p99'])
-        sig = 'p99' if abs(idx_val) >= abs(p99) else 'p95'
+        sig = 'p99' if abs(idx_val) > (abs(p99) + 1e-12) else 'p95'
         row_dict = {
             'CHROM': chrom,
             'POSI': pos,
