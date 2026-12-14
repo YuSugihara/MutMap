@@ -20,6 +20,7 @@
 - [Usage](#usage)
 - [Outputs](#outputs)
 - [Interactive Viewer](#interactive-viewer)
+- [Exact Null Thresholds & Design Guide](docs/exact_null_thresholds.md)
 
 ---
 
@@ -58,7 +59,7 @@ bash example/mutmap.sh
 
 ## What's New in v3.0.0
 - **Standalone interactive HTML report (`OUT_DIR/report.html`)**: Automatically generates an offline, single-file interactive viewer report (zero installation or GitHub Pages needed; pass `--no-html-report` to skip), with the **[SNPindexViewer](https://yusugihara.github.io/SNPindexViewer/)** web app also available on GitHub Pages.
-- **Simulation-free exact null thresholds (`--null-method exact`)**: Computes analytical p95/p99 thresholds directly from the exact discrete probability mass function by default — deterministic, zero Monte Carlo noise, and orders of magnitude faster (legacy simulation remains available via `--null-method sim`).
+- **Simulation-free exact null thresholds (`--null-method exact`)**: Computes analytical p95/p99 thresholds directly from the exact discrete probability mass function by default — deterministic, zero Monte Carlo noise, and orders of magnitude faster (legacy simulation remains available via `--null-method sim`; see the [Exact Null Thresholds & Design Guide](docs/exact_null_thresholds.md)).
 - **100% Java-free**: Replaced Trimmomatic with **`fastp`** (enabled by default for FASTQ inputs; skip with `--no-trim`) and replaced SnpEff as the primary annotator with a low-memory **pure-Python GFF3/GTF annotator** (`-g / --gff`; legacy `-e / --snpEff` remains optional).
 - **QC-driven `auto` parameters & diagnostics**: Automatically tunes depth filters (`-d`, `-D`), sliding-window size/step (`-w`, `-s`), scaffold cutoff (`--min-contig-len`), and `fastp -l`, extracts FASTQ/BAM/VCF/window QC metrics into `qc/qc_metrics.json` and `qc/qc_summary.tsv` with actionable warnings, and records a copy-pasteable `reproducible_command` in `summary.json` (disable via `--no-auto-params`).
 - **MutMap+ support (`--wt-bulk`)**: Compare a wild-type F2 bulk directly against a mutant F2 bulk ($\Delta\text{SNP-index}$) without parental resequencing, automatically filtering fixed-ALT (`>= 0.9` in both bulks) background polymorphisms (plus **v2.4.1** cultivar `1/1` polarization fix).
@@ -114,7 +115,7 @@ pip install git+https://github.com/YuSugihara/MutMap.git
 - In standard MutMap mode (`-c`), you may use a reference genome from a line other than the wild-type cultivar; cultivar polarization (both `0/0` and `1/1`) is handled automatically from VCF genotypes (`CULTIVAR_GT` is shown in `candidate_variants.tsv`).
 - In **MutMap+ (`--wt-bulk`)** mode, use a reference genome close to the wild-type line when possible (sites with ALT allele frequency `>= 0.9` in both bulks are filtered as `fixed_alt` background divergence).
 - **`auto` parameter tuning (default)**: `-d / --min-depth`, `-D / --max-depth`, `-w / --window`, `-s / --step`, `--min-contig-len`, and `fastp -l` default to `auto` and scale from sample depth, chromosome length, variant density, and read length; resolved parameters and reasons are recorded in `summary.json` and `qc/qc_summary.tsv` (pass `--no-auto-params` to force classic fixed defaults `-d 8 -D 250 -w 2000 -s 100 --min-contig-len 0`, with out-of-band QC warnings).
-- FASTQ inputs are trimmed with `fastp` by default (`--no-trim` skips trimming; `--null-method` defaults to `exact`, with legacy simulation via `--null-method sim`).
+- FASTQ inputs are trimmed with `fastp` by default (`--no-trim` skips trimming; `--null-method` defaults to `exact`, with legacy simulation via `--null-method sim`). For statistical details and bulk-size / read-depth lookup tables, see [docs/exact_null_thresholds.md](docs/exact_null_thresholds.md).
 - Small contigs excluded by `--min-contig-len` are grouped cleanly into the `Other (N)` summary bin on the Manhattan plot while remaining in all TSV tables.
 
 <details>
