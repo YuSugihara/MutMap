@@ -44,14 +44,14 @@ from mutmap.pipeline import (
 )
 from mutmap.plotting import _effective_dpi, filter_and_select_contigs, read_contig_lengths, render_plots
 from mutmap.preprocess import DEFAULT_FASTP_PARAMS, build_fastp_cmd, build_index_cmd, trim_fastqs
-from mutmap.qc import collect_bam_metrics, collect_fastq_metrics, diagnose_parameters, parse_markdup_stats
+from mutmap.qc import collect_bam_metrics, collect_fastq_metrics, diagnose_parameters, parse_markdup_stats, write_qc_outputs
 from mutmap.window import compute_sliding_windows, detect_candidate_regions, write_candidate_variants
 
 
 class TestMutMapV3(unittest.TestCase):
 
     def test_library_api_exports(self):
-        self.assertEqual(mutmap.__version__, '3.0.0')
+        self.assertEqual(mutmap.__version__, '3.0.1')
         self.assertIsNotNone(mutmap.run_full_pipeline)
         self.assertIsNotNone(mutmap.run_plot_pipeline)
         self.assertIsNotNone(mutmap.PipelineConfig)
@@ -149,7 +149,7 @@ class TestMutMapV3(unittest.TestCase):
             self.assertEqual(cv_df.iloc[0]['GENE'], 'GeneM')
 
             with open(os.path.join(out1, 'summary.json')) as jf:
-                self.assertEqual(json.load(jf)['version'], '3.0.0')
+                self.assertEqual(json.load(jf)['version'], '3.0.1')
 
     def test_mutmap_plus_mode_two_bulks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1126,6 +1126,157 @@ class TestMutMapV3(unittest.TestCase):
             self.assertEqual(len(regs_m), 1)
             self.assertEqual(regs_m[0]['CHROM'], 'chr1')
             self.assertEqual(regs_m[0]['N_HIGH_MOD'], 1)
+
+    def test_skip_markdup_flag_pipeline_and_qc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = os.path.join(tmp, 'r.fa')
+            fq = os.path.join(tmp, 's.fq.gz')
+            bam = os.path.join(tmp, 's.bam')
+            for p in (ref, fq, bam):
+                open(p, 'w').close()
+
+            mp = build_mutmap_parser()
+            cfg_default = validate_mutmap_args(mp.parse_args([
+                '-r', ref, '-c', fq + ',' + fq, '-b', fq + ',' + fq,
+                '-n', '20', '-o', os.path.join(tmp, 'm_def'),
+            ]))
+            self.assertFalse(cfg_default.skip_markdup)
+
+            cfg_nomd = validate_mutmap_args(mp.parse_args([
+                '-r', ref, '-c', bam, '-b', bam,
+                '-n', '20', '--no-markdup', '-o', os.path.join(tmp, 'm_nomd'),
+            ]))
+            self.assertTrue(cfg_nomd.skip_markdup)
+
+            with self.assertRaises(SystemExit):
+                mp.parse_args([
+                    '-r', ref, '-c', bam, '-b', bam,
+                    '-n', '20', '--skip-markdup', '-o', os.path.join(tmp, 'm_old'),
+                ])
+
+            # prepare_bam with skip_markdup=True vs skip_markdup=False
+            run_dir = os.path.join(tmp, 'run')
+            for sub in ('bam', 'logs/.cache'):
+                os.makedirs(os.path.join(run_dir, sub), exist_ok=True)
+            stale_md = os.path.join(run_dir, 'logs', '.cache', 'cultivar.markdup.stats')
+            with open(stale_md, 'w') as fh:
+                fh.write('READ 100\n')
+            c1 = os.path.join(run_dir, 'bam', 'cultivar.0000.bam')
+            c2a = os.path.join(run_dir, 'bam', 'cultivar2.0000.bam')
+            c2b = os.path.join(run_dir, 'bam', 'cultivar2.0001.bam')
+            c_def = os.path.join(run_dir, 'bam', 'cultivar_def.0000.bam')
+            ext1 = os.path.join(run_dir, 'bam', 'ext1.0.bam')
+            ext2a = os.path.join(run_dir, 'bam', 'ext2.0.bam')
+            ext2b = os.path.join(run_dir, 'bam', 'ext2.1.bam')
+            for p in (c1, c2a, c2b, c_def, ext1, ext2a, ext2b):
+                open(p, 'w').close()
+
+            with mock.patch('mutmap.align._collect_prefilter_flagstat', return_value=None), \
+                 mock.patch('mutmap.align.run_pipeline') as m_pipe, \
+                 mock.patch('mutmap.align.run_cmd') as m_cmd:
+                # 1. Single aligned chunk BAM with skip_markdup=True
+                prepare_bam(run_dir, 'cultivar', 2, '1G', chunk_bams=[c1], skip_markdup=True)
+                self.assertFalse(os.path.exists(stale_md))
+                stages_1 = m_pipe.call_args_list[0].args[0]
+                flat_1 = [tok for st in stages_1 for tok in st]
+                self.assertIn('-f', flat_1)
+                self.assertIn('2', flat_1)
+                self.assertIn('2048', flat_1)
+                self.assertNotIn('markdup', flat_1)
+                self.assertNotIn('collate', flat_1)
+                self.assertNotIn('fixmate', flat_1)
+                self.assertTrue(m_cmd.called)
+
+                m_cmd.reset_mock()
+                m_pipe.reset_mock()
+                # 2. Multi aligned chunk BAMs with skip_markdup=True
+                prepare_bam(run_dir, 'cultivar2', 2, '1G', chunk_bams=[c2a, c2b], skip_markdup=True)
+                stages = m_pipe.call_args_list[0].args[0]
+                flat = [tok for st in stages for tok in st]
+                self.assertIn('merge', flat)
+                self.assertIn('view', flat)
+                self.assertIn('2048', flat)
+                self.assertNotIn('markdup', flat)
+
+                m_cmd.reset_mock()
+                m_pipe.reset_mock()
+                # 3. Single external BAM with skip_markdup=True
+                prepare_bam(run_dir, 'ext1', 2, '1G', chunk_bams=None, skip_markdup=True)
+                stages_ext = m_pipe.call_args_list[0].args[0]
+                flat_ext = [tok for st in stages_ext for tok in st]
+                self.assertEqual(stages_ext[0][1], 'view')
+                self.assertEqual(stages_ext[-1][1], 'sort')
+                self.assertNotIn('collate', flat_ext)
+                self.assertNotIn('fixmate', flat_ext)
+                self.assertNotIn('markdup', flat_ext)
+
+                m_cmd.reset_mock()
+                m_pipe.reset_mock()
+                # 4. Multi external BAMs with skip_markdup=True
+                prepare_bam(run_dir, 'ext2', 2, '1G', chunk_bams=None, skip_markdup=True)
+                stages_extm = m_pipe.call_args_list[0].args[0]
+                flat_extm = [tok for st in stages_extm for tok in st]
+                self.assertIn('merge', flat_extm)
+                self.assertIn('view', flat_extm)
+                self.assertIn('sort', flat_extm)
+                self.assertNotIn('markdup', flat_extm)
+
+                m_cmd.reset_mock()
+                m_pipe.reset_mock()
+                # 5. Default skip_markdup=False still invokes markdup -r
+                prepare_bam(run_dir, 'cultivar_def', 2, '1G', chunk_bams=[c_def], skip_markdup=False)
+                stages_def = m_pipe.call_args_list[0].args[0]
+                flat_def = [tok for st in stages_def for tok in st]
+                self.assertIn('markdup', flat_def)
+                self.assertIn('-r', flat_def)
+
+            # Resume guard rejects toggling skip_markdup when BAM exists
+            res_dir = os.path.join(tmp, 'resume_guard')
+            os.makedirs(os.path.join(res_dir, 'bam'), exist_ok=True)
+            open(os.path.join(res_dir, 'bam', 'cultivar.bam'), 'w').close()
+            _check_and_save_resume_state(
+                res_dir,
+                {'mode': 'mutmap', 'n_bulk': 20, 'skip_markdup': False, 'trim': True, 'aligner': 'minibwa'},
+                has_fastqs=True,
+                resume=False,
+            )
+            with self.assertRaises(SystemExit):
+                _check_and_save_resume_state(
+                    res_dir,
+                    {'mode': 'mutmap', 'n_bulk': 20, 'skip_markdup': True, 'trim': True, 'aligner': 'minibwa'},
+                    has_fastqs=True,
+                    resume=True,
+                )
+
+            # QC metrics + write_qc_outputs + diagnose_parameters
+            bam_fake = os.path.join(tmp, 'metric.bam')
+            open(bam_fake, 'w').close()
+            with mock.patch('mutmap.qc.sbp.run') as m_qc_run:
+                m_qc_run.side_effect = [
+                    sbp.CompletedProcess([], 0, stdout='SN\traw total sequences:\t100\nSN\treads properly paired:\t100\nSN\taverage quality:\t35.0\n', stderr=''),
+                    sbp.CompletedProcess([], 0, stdout='#rname\tstartpos\tendpos\tnumreads\tcovbases\tcoverage\tmeandepth\tmeanbaseq\tmeanmapq\nchr1\t1\t1000\t100\t500\t50.0\t15.0\t35.0\t55.0\n', stderr=''),
+                ]
+                bm = collect_bam_metrics(bam_fake, 'cultivar', skip_markdup=True)
+            self.assertTrue(bm['markdup_skipped'])
+            self.assertIsNone(bm.get('duplicate_rate'))
+
+            qc_out = os.path.join(tmp, 'qc_out')
+            write_qc_outputs(qc_out, {'bam': {'cultivar': bm}, 'fastq': [], 'filter_summary': {}, 'variant': {}, 'window': {}, 'diagnostics': {'warnings': []}})
+            with open(os.path.join(qc_out, 'qc_summary.tsv')) as qfh:
+                self.assertIn('bam\tcultivar\tmarkdup\tskipped\t--no-markdup', qfh.read())
+
+            diag_dup = diagnose_parameters(
+                {
+                    'fastq': [],
+                    'bam': {'cultivar': {'label': 'cultivar', 'duplicate_rate': 0.85, 'properly_paired_rate': 0.98}},
+                    'filter_summary': {'kept_variants': 1000, 'total_vcf_records': 1000, 'discard_reasons': {}},
+                    'variant': {},
+                    'window': {'median_variants_per_window': 10.0, 'pct_empty_windows': 0.0},
+                },
+                {'min_depth': 8, 'max_depth': 250, 'window': 2000, 'step': 100},
+                tool='mutmap',
+            )
+            self.assertTrue(any('--no-markdup' in w['message'] for w in diag_dup['warnings']))
 
 
 if __name__ == '__main__':

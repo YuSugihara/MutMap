@@ -1,6 +1,6 @@
 """MutMap v3: high-performance bulked segregant analysis pipeline and library API."""
 
-__version__ = "3.0.0"
+__version__ = "3.0.1"
 
 from mutmap.annotate import VariantAnnotator
 from mutmap.index import VariantFilter
